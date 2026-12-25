@@ -888,6 +888,23 @@ again, behind a section list. Most settings here save as you change them,
 with no separate Save step. The exception is the [Camera](#camera) page,
 where the device and resolution are committed by **Apply**.
 
+### Settings backups
+
+CaseSorter keeps the 10 newest settings database backups in the `backups`
+folder inside its data folder. It takes a backup at startup, before applying
+any database upgrade. Startup also backs up a healthy database when you
+switch to an older version of CaseSorter. Backups contain settings and
+assignments, including headstamps and sorting templates. Training images and
+trained model files are stored separately and are outside the scope of these
+backups.
+
+If the settings database is damaged, CaseSorter offers to restore the newest
+usable backup before opening the main window. Accepting restores settings
+to that backup's state and keeps the damaged database in the `config`
+folder under a unique name ending in `.corrupt`. Declining exits the app
+without restoring. If there are no usable backups, CaseSorter displays an
+error and exits.
+
 ### Camera
 
 Picks which camera the Sort dashboard's preview and the classifier both read

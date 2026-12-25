@@ -8,7 +8,11 @@ test_sort.py.
 
 from __future__ import annotations
 
+import sqlite3
+import threading
 import types
+from contextlib import closing
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -16,6 +20,223 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtGui import QPixmap
+
+
+@pytest.fixture
+def settings_startup(monkeypatch, qapp):
+    from sorter import __main__ as entry
+    from sorter import logging_setup, paths
+    from sorter.ui import app
+
+    # Startup can use the real Qt application and SQLite, but never constructs
+    # the runtime window (which can auto-connect to hardware).
+    monkeypatch.setattr(logging_setup, "configure", lambda: None)
+    opened = []
+    errors = []
+
+    def launch(config, *, app):
+        assert app is qapp
+        opened.append(config.db.execute("SELECT value FROM settings WHERE key='test'").fetchone())
+
+    monkeypatch.setattr(app, "run_app", launch)
+    monkeypatch.setattr(app, "show_database_startup_error", errors.append)
+    paths.ensure_directories()
+    return entry.main, paths.db_path(), opened, errors
+
+
+def _settings_backups(path: Path, count: int) -> list[Path]:
+    from sorter.data.db import Database, backup_settings
+
+    db = Database(path)
+    try:
+        db.ensure_initialized()
+        backups = []
+        for index in range(count):
+            db.conn.execute("INSERT OR REPLACE INTO settings VALUES ('test', ?)", (str(index),))
+            backup = backup_settings(path)
+            assert backup is not None
+            backups.append(backup)
+        return backups
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("damage_newest", [False, True])
+def test_startup_restores_newest_usable_backup(settings_startup, monkeypatch, damage_newest) -> None:
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    older, newest = _settings_backups(path, 2)
+    if damage_newest:
+        newest.write_bytes(b"broken backup")
+    damaged = b"broken live database"
+    path.write_bytes(damaged)
+
+    def accept(backup: Path) -> bool:
+        assert not opened
+        assert backup == (older if damage_newest else newest)
+        return True
+
+    monkeypatch.setattr(app, "prompt_database_restore", accept)
+    assert main([]) == 0
+    assert not errors
+    assert [row[0] for row in opened] == ["0" if damage_newest else "1"]
+    (archive,) = path.parent.glob("*.corrupt")
+    assert archive.read_bytes() == damaged
+
+
+@pytest.mark.parametrize("backup_count", [0, 1])
+def test_startup_without_restore_preserves_damaged_db(settings_startup, monkeypatch, backup_count) -> None:
+    from sorter import paths
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    backups = _settings_backups(path, backup_count)
+    path.write_bytes(b"broken live database")
+    sidecar = path.with_name(path.name + "-wal")
+    sidecar.write_bytes(b"keep damaged WAL")
+    candidates = []
+
+    def decline(backup: Path | None) -> bool:
+        candidates.append(backup)
+        return False
+
+    monkeypatch.setattr(app, "prompt_database_restore", decline)
+    before = {file: file.read_bytes() for file in paths.app_data_dir().rglob("*") if file.is_file()}
+    assert main([]) == (0 if backup_count else 1)
+    assert candidates == [backups[0] if backup_count else None]
+    assert not opened
+    assert not errors
+    assert {file: file.read_bytes() for file in paths.app_data_dir().rglob("*") if file.is_file()} == before
+
+
+@pytest.mark.parametrize("newer", [False, True])
+def test_integrity_check_detects_corruption_behind_valid_header(settings_startup, monkeypatch, newer) -> None:
+    from sorter.data.db import SCHEMA_VERSION, backup_settings
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    (backup,) = _settings_backups(path, 1)
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        if newer:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        root = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name = 'settings'").fetchone()[0]
+    if newer:
+        backup = backup_settings(path)
+        assert backup is not None
+    with path.open("r+b") as stream:
+        stream.seek((root - 1) * page_size)
+        stream.write(b"\x00")  # Invalid B-tree page type.
+    damaged = path.read_bytes()
+    before = set(path.parent.iterdir())
+    candidates = []
+    monkeypatch.setattr(app, "prompt_database_restore", lambda candidate: candidates.append(candidate) or False)
+
+    assert main([]) == 0
+    assert candidates == [backup]
+    assert not opened
+    assert not errors
+    assert set(path.parent.iterdir()) == before
+    assert path.read_bytes() == damaged
+
+
+def test_concurrent_recovery_cannot_replace_database(settings_startup, monkeypatch) -> None:
+    from PySide6.QtCore import QLockFile
+
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    _settings_backups(path, 1)
+    path.write_bytes(b"broken live database")
+    monkeypatch.setattr(app, "prompt_database_restore", lambda _: True)
+    lock = QLockFile(str(path.with_name(path.name + ".restore.lock")))
+    assert lock.tryLock(0)
+    try:
+        assert main([]) == 1
+        assert path.read_bytes() == b"broken live database"
+        assert not list(path.parent.glob("*.corrupt"))
+        assert not opened
+        assert len(errors) == 1
+    finally:
+        lock.unlock()
+
+
+def test_startup_does_not_restore_locked_database(settings_startup, monkeypatch) -> None:
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    _settings_backups(path, 1)
+    monkeypatch.setattr(app, "prompt_database_restore", lambda _: pytest.fail("Unexpected restore prompt"))
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("BEGIN EXCLUSIVE")
+        assert main([]) == 1
+    assert not opened
+    assert len(errors) == 1
+    assert not list(path.parent.glob("*.corrupt"))
+
+
+def test_startup_opens_and_backs_up_healthy_newer_database(settings_startup, monkeypatch, caplog) -> None:
+    from sorter import paths
+    from sorter.data.db import SCHEMA_VERSION
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    existing = _settings_backups(path, 1)
+    version = SCHEMA_VERSION + 1
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute(f"PRAGMA user_version = {version}")
+        settings = conn.execute("SELECT key, value FROM settings ORDER BY key").fetchall()
+    monkeypatch.setattr(app, "prompt_database_restore", lambda _: pytest.fail("Unexpected restore prompt"))
+
+    with caplog.at_level("INFO", logger="sorter.data.db"):
+        assert main([]) == 0
+
+    assert [row[0] for row in opened] == ["0"]
+    assert not errors
+    (backup,) = set(paths.backups_dir().iterdir()) - set(existing)
+    for file in (path, backup):
+        with closing(sqlite3.connect(file)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (version,)
+            assert conn.execute("SELECT key, value FROM settings ORDER BY key").fetchall() == settings
+    assert (
+        caplog.messages.count(f"Keeping settings database user_version {version} (this build uses {SCHEMA_VERSION})")
+        == 1
+    )
+
+
+def test_failed_snapshot_runs_off_main_thread_and_startup_continues(settings_startup, monkeypatch, caplog) -> None:
+    from sorter import paths
+    from sorter.data import db
+
+    main, path, opened, errors = settings_startup
+    (existing,) = _settings_backups(path, 1)
+    attempted = []
+
+    def fail_snapshot(_source, temporary: Path) -> None:
+        attempted.append(threading.current_thread())
+        temporary.write_bytes(b"partial snapshot")
+        raise OSError("simulated write failure")
+
+    monkeypatch.setattr(db, "_write_backup", fail_snapshot)
+    assert main([]) == 0
+    assert len(attempted) == 1
+    assert attempted[0] is not threading.main_thread()
+    assert [row[0] for row in opened] == ["0"]
+    assert not errors
+    assert list(paths.backups_dir().iterdir()) == [existing]
+    assert "simulated write failure" in caplog.text
+
+
+def test_no_backup_prompt_explains_how_startup_was_blocked(qapp, monkeypatch) -> None:
+    from sorter.ui import app
+
+    messages = []
+    monkeypatch.setattr(app.QMessageBox, "critical", lambda parent, title, text: messages.append((parent, title, text)))
+    assert not app.prompt_database_restore(None)
+    assert messages[0][0] is None
+    assert "no usable backup" in messages[0][2]
 
 
 def test_sidebar_activities(window) -> None:

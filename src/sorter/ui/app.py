@@ -31,6 +31,8 @@ import sys
 import threading
 import traceback
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -38,6 +40,7 @@ import PySide6QtAds as ads
 from PySide6.QtCore import (
     QByteArray,
     QEvent,
+    QEventLoop,
     QSize,
     Qt,
     QTimer,
@@ -2801,9 +2804,59 @@ def default_qpa_platform() -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "xcb;wayland")
 
 
-def run_app(config: Any) -> int:
+def get_application() -> QApplication:
     default_qpa_platform()
-    app = QApplication.instance() or QApplication(sys.argv[:1])
+    app = QApplication.instance()
+    if app is None:
+        return QApplication(sys.argv[:1])
+    assert isinstance(app, QApplication)
+    return app
+
+
+def run_startup_task[T](work: Callable[[], T]) -> T:
+    """Wait for startup I/O without blocking Qt's event processing."""
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="settings-startup") as executor:
+        future = executor.submit(work)
+        if not future.done():
+            loop = QEventLoop()
+            timer = QTimer(loop)
+
+            def finish_when_ready() -> None:
+                if future.done():
+                    loop.quit()
+
+            timer.timeout.connect(finish_when_ready)
+            timer.start(20)
+            loop.exec()
+            timer.stop()
+        return future.result()
+
+
+def prompt_database_restore(backup: Path | None) -> bool:
+    """Offer recovery before a main window exists."""
+    title = "Damaged settings database"
+    if backup is None:
+        QMessageBox.critical(None, title, "CaseSorter found a damaged settings database and no usable backup.")
+        return False
+    answer = QMessageBox.question(
+        None,
+        title,
+        f"Restore settings and assignments from {backup.name}?\n\n"
+        "The damaged database will be kept alongside the restored database. "
+        "Choose No to exit without restoring.",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        QMessageBox.StandardButton.No,
+    )
+    return answer == QMessageBox.StandardButton.Yes
+
+
+def show_database_startup_error(message: str) -> None:
+    QMessageBox.critical(None, "Could not open settings", message)
+
+
+def run_app(config: Any, *, app: QApplication | None = None) -> int:
+    if app is None:
+        app = get_application()
     window = QtMainWindow(config)
     window.resize(1024, 768)
     window.show()

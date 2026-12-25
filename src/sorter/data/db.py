@@ -13,6 +13,8 @@ Every open lays down `SCHEMA_DDL` (idempotent, IF NOT EXISTS) and then applies
 run-once bookkeeping live there. That tracking table is **authoritative**;
 `PRAGMA user_version` is still stamped to `SCHEMA_VERSION` after a successful
 run, but only as an informational marker (and it is never downgraded).
+A higher stamp is logged when opening the database. Integrity checks and
+backup selection rely on SQLite's integrity results.
 
 Databases in the wild carry no tracking table — earlier builds versioned the
 schema by `user_version` alone, and the pre-ladder ones stamped it to current
@@ -22,16 +24,24 @@ stamp claims — which is exactly what repairs those installs. The price is
 that **every step must be presence-guarded and idempotent**: safe against any
 historical shape, and against a fresh database where the DDL pass already
 laid down the current schema.
+
+Session initialization checks the database and snapshots it before any schema
+changes. Snapshots are standalone SQLite files; recovery preserves the damaged
+file and its journals alongside the restored database.
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
+import re
 import shutil
 import sqlite3
+import tempfile
 import threading
+import time
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -42,6 +52,218 @@ from sqlite_utils.migrations import Migrations
 from .. import paths
 
 SCHEMA_VERSION = 8
+_BACKUP_LIMIT = 10
+_BACKUP_NAME = re.compile(r"settings-[0-9]{20}-[a-z0-9_]{8}\.db")
+log = logging.getLogger(__name__)
+
+
+class CorruptDatabaseError(Exception):
+    """SQLite reported damage during an integrity check."""
+
+
+def is_database_corrupt(error: Exception) -> bool:
+    if isinstance(error, CorruptDatabaseError):
+        return True
+    if isinstance(error, sqlite3.Error):
+        # SQLite extended result codes carry the primary code in the low byte.
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        return code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+    return False
+
+
+def _read_only_db(path: Path, *, standalone: bool = False) -> sqlite3.Connection:
+    # Only generated, self-contained snapshots can safely ignore journals.
+    immutable = "&immutable=1" if standalone else ""
+    return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro{immutable}", uri=True, timeout=0)
+
+
+def _check_integrity(conn: sqlite3.Connection) -> None:
+    results = [row[0] for row in conn.execute("PRAGMA integrity_check")]
+    if results != ["ok"]:
+        raise CorruptDatabaseError("; ".join(results))
+
+
+def _check_snapshot(path: Path) -> None:
+    with contextlib.closing(_read_only_db(path, standalone=True)) as conn:
+        if conn.execute("PRAGMA page_count").fetchone()[0] == 0:
+            raise CorruptDatabaseError("Empty settings backup")
+        _check_integrity(conn)
+
+
+def _backup_files() -> list[Path]:
+    directory = paths.backups_dir()
+    # Full matches only. Ignore symlinks as well as directories and work files.
+    return sorted(
+        (
+            path
+            for path in directory.iterdir()
+            if _BACKUP_NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file()
+        ),
+        reverse=True,
+    )
+
+
+def newest_valid_backup() -> Path | None:
+    try:
+        backups = _backup_files()
+    except FileNotFoundError:
+        return None  # No snapshot has been taken yet.
+    except OSError:
+        log.warning("Could not list settings backups", exc_info=True)
+        return None
+    for backup in backups:
+        try:
+            _check_snapshot(backup)
+        except (OSError, sqlite3.Error, CorruptDatabaseError):
+            log.warning("Skipping unusable settings backup %s", backup, exc_info=True)
+        else:
+            return backup
+    return None
+
+
+def _stop_busy_backup(status: int, _remaining: int, _total: int) -> None:
+    # sqlite3.backup otherwise keeps polling indefinitely on BUSY or LOCKED.
+    if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+        raise sqlite3.OperationalError("Settings database is busy")
+
+
+@contextlib.contextmanager
+def _temporary_file(directory: Path, *, prefix: str, suffix: str) -> Generator[Path]:
+    fd, name = tempfile.mkstemp(dir=directory, prefix=prefix, suffix=suffix)
+    os.close(fd)
+    path = Path(name)
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _write_backup(source: sqlite3.Connection, temporary: Path) -> None:
+    with contextlib.closing(sqlite3.connect(temporary, timeout=0)) as destination:
+        source.backup(destination, pages=128, progress=_stop_busy_backup)
+        # A copy of a WAL database must be independent of any sidecar files.
+        destination.execute("PRAGMA journal_mode = DELETE")
+    _check_snapshot(temporary)
+
+
+def backup_settings(path: Path) -> Path | None:
+    """Publish one consistent, validated snapshot and retain the newest ten."""
+    try:
+        directory = paths.make_private_dir(paths.backups_dir())
+        with contextlib.closing(_read_only_db(path)) as source:
+            while True:
+                prefix = f"settings-{time.time_ns():020d}-"
+                with _temporary_file(directory, prefix=prefix, suffix=".db.tmp") as temporary:
+                    final = temporary.with_suffix("")
+                    # The temporary name reserves this candidate among concurrent
+                    # writers until publication. A previous snapshot may still own it.
+                    if os.path.lexists(final):
+                        continue
+                    _write_backup(source, temporary)
+                    temporary.replace(final)
+                    break
+
+        for stale in _backup_files()[_BACKUP_LIMIT:]:
+            stale.unlink(missing_ok=True)
+    except (OSError, sqlite3.Error, CorruptDatabaseError):
+        log.warning("Could not back up settings database %s", path, exc_info=True)
+        return None
+    return final
+
+
+def restore_settings(path: Path, backup: Path) -> Path:
+    """Atomically install a verified backup and preserve the damaged files."""
+    with _temporary_file(path.parent, prefix=f".{path.name}-restore-", suffix=".tmp") as temporary:
+        shutil.copyfile(backup, temporary)
+        _check_snapshot(temporary)
+        # Recheck after the prompt in case another process has repaired the
+        # database or it has become unavailable while the dialog was open.
+        try:
+            _check_existing_database(path, for_restore=True)
+        except (CorruptDatabaseError, sqlite3.Error) as error:
+            if not is_database_corrupt(error):
+                raise
+        else:
+            raise OSError("The settings database has changed since recovery was offered")
+
+        fd, archive_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".corrupt")
+        os.close(fd)
+        archive = Path(archive_name)
+        try:
+            shutil.copyfile(path, archive)
+        except OSError:
+            archive.unlink()
+            raise
+
+        moved: list[tuple[Path, Path]] = []
+        try:
+            for suffix in ("-wal", "-shm", "-journal"):
+                sidecar = path.with_name(path.name + suffix)
+                saved = archive.with_name(archive.name + suffix)
+                try:
+                    sidecar.replace(saved)
+                except FileNotFoundError:
+                    continue
+                moved.append((sidecar, saved))
+            temporary.replace(path)
+        except OSError:
+            for sidecar, saved in reversed(moved):
+                try:
+                    saved.rename(sidecar)
+                except OSError:
+                    log.exception("Could not roll back recovery; journal preserved at %s", saved)
+            raise
+        return archive
+
+
+def _check_existing_database(path: Path, *, for_restore: bool = False) -> None:
+    wal = path.with_name(path.name + "-wal")
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if not wal.exists() and header[18:20] == b"\x02\x02":
+        # A checkpointed WAL database can be checked without creating empty
+        # sidecars. If a connection opened during the check, inspect its WAL.
+        try:
+            with contextlib.closing(_read_only_db(path, standalone=True)) as conn:
+                _check_integrity(conn)
+        except (CorruptDatabaseError, sqlite3.Error):
+            if not wal.exists():
+                raise
+        else:
+            if not wal.exists():
+                return
+
+    if wal.exists():
+        try:
+            # Exclusive locking keeps SQLite's WAL index in memory. Disable
+            # the close-time checkpoint so checking never rewrites the damaged
+            # main file or its sidecars before the user decides.
+            uri = f"{path.resolve().as_uri()}?mode=rw"
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn:
+                conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+                conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+                conn.execute("PRAGMA query_only = ON")
+                conn.execute("BEGIN")
+                _check_integrity(conn)
+            return
+        except sqlite3.Error as locked:
+            code = getattr(locked, "sqlite_errorcode", 0) & 0xFF
+            if for_restore or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise
+            # Another connection may hold a healthy WAL database open. A
+            # shared read can verify it, but cannot authorize recovery.
+            with contextlib.closing(_read_only_db(path)) as conn:
+                conn.execute("BEGIN")
+                try:
+                    _check_integrity(conn)
+                except (sqlite3.Error, CorruptDatabaseError):
+                    raise locked from None
+            return
+
+    with contextlib.closing(_read_only_db(path)) as conn:
+        conn.execute("BEGIN")
+        _check_integrity(conn)
+
 
 # Split out of SCHEMA_DDL because the v3 -> v4 ladder step replays it verbatim;
 # one copy means the step cannot drift from the schema.
@@ -529,15 +751,23 @@ class Database:
             lastrowid = cur.lastrowid
         return _Fetched([LockedRow(names, row) for row in values], lastrowid)
 
-    def ensure_initialized(self, legacy_config_json: Path | None = None) -> None:
+    def ensure_initialized(self, legacy_config_json: Path | None = None, *, backup_session: bool = False) -> None:
         """Create the DB if missing, run DDL, and migrate from legacy JSON.
 
         If the DB is brand new and `legacy_config_json` is provided and exists,
         its contents are imported and the file is renamed to ``.bak``. If no
         legacy config exists, the DB is still seeded with a default cartridge
         and model so the app boots into a usable state.
+
+        For an app session, check and snapshot an existing database before DDL
+        or migrations. A new database gets its first snapshot after seeding or
+        importing. The caller runs session initialization on a worker thread.
         """
         was_fresh = not self.path.exists()
+        if backup_session and not was_fresh:
+            _check_existing_database(self.path)
+            # The session snapshot also serves as the pre-migration backup.
+            backup_settings(self.path)
         conn = self.connect()
         # DDL is idempotent (IF NOT EXISTS) so re-running on an existing DB is safe.
         _execute_script(conn, SCHEMA_DDL)
@@ -552,6 +782,8 @@ class Database:
                 self._migrate_from_json(Path(legacy_config_json))
             else:
                 self._seed_defaults()
+            if backup_session:
+                backup_settings(self.path)
 
     def _widen_model_mode_check(self) -> None:
         """Rebuild `models` when its mode CHECK predates the 'openai' mode.
@@ -621,8 +853,11 @@ class Database:
             # Wrapping our own connection: recursive_triggers/execute_plugins
             # off so construction leaves the connection exactly as it was.
             MIGRATIONS.apply(sqlite_utils.Database(conn, recursive_triggers=False, execute_plugins=False))
-            if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            elif version > SCHEMA_VERSION:
+                log.info("Keeping settings database user_version %d (this build uses %d)", version, SCHEMA_VERSION)
 
     def _migrate_from_json(self, json_path: Path) -> None:
         """One-shot import. Reads `config.json`, writes rows, renames to `.bak`."""

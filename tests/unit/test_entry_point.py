@@ -129,3 +129,66 @@ def test_the_stdlib_only_pre_launch_hook_runs(tmp_path: Path) -> None:
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_recovery_scrubs_qt_plugin_path_before_creating_application(tmp_path: Path) -> None:
+    script = """
+import os
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from sorter import paths
+from sorter.__main__ import main
+from sorter.data.db import Database
+from sorter.ui import app
+
+paths.ensure_directories()
+db = Database()
+db.ensure_initialized(backup_session=True)
+db.close()
+db.path.write_bytes(b"broken settings")
+os.environ["QT_QPA_PLATFORM_PLUGIN_PATH"] = "/fake/cv2/qt/plugins"
+
+create_application = app.get_application
+applications = []
+def get_application():
+    assert app.QApplication.instance() is None
+    assert "QT_QPA_PLATFORM_PLUGIN_PATH" not in os.environ
+    application = create_application()
+    applications.append(application)
+    return application
+
+question = app.prompt_database_restore
+def prompt(backup: Path):
+    assert app.QApplication.instance() is applications[0]
+    assert not app.QApplication.topLevelWidgets()
+    def accept():
+        dialog = app.QApplication.activeModalWidget()
+        assert isinstance(dialog, app.QMessageBox)
+        dialog.button(app.QMessageBox.StandardButton.Yes).click()
+    QTimer.singleShot(0, accept)
+    return question(backup)
+
+def run_app(config, *, app):
+    assert app is applications[0]
+    assert config.db.execute("SELECT COUNT(*) FROM models").fetchone()[0] == 1
+
+app.get_application = get_application
+app.prompt_database_restore = prompt
+app.run_app = run_app
+assert main([]) == 0
+assert len(applications) == 1
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=ROOT,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(SRC),
+            "CASESORTER_DATA_DIR": str(tmp_path / "data"),
+            "QT_QPA_PLATFORM": "offscreen",
+        },
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr

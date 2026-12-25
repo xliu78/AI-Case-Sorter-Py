@@ -7,6 +7,7 @@ per process. Layout:
     ├── config/
     │   ├── casesorter.db    ← SQLite database
     │   └── msal_cache.bin   ← MSAL token cache (0600 on POSIX)
+    ├── backups/            ← settings database snapshots
     ├── models/
     │   └── <model_id>/
     │       ├── images/          ← raw training images
@@ -33,8 +34,9 @@ construction rather than by remembering to exclude the right paths.
 run so this is invisible to anyone upgrading.
 
 **Permissions (POSIX).** ``config/`` (the database with the AI Config API key,
-the MSAL token cache) and ``logs/`` are owner-only (0700), tightened on every
-launch; a data root this app *creates* is 0700 too. An existing data root is
+the MSAL token cache), ``logs/``, and ``backups/`` are owner-only (0700).
+The app tightens permissions when it creates or reuses these directories.
+A data root this app *creates* is 0700 too. An existing data root is
 left as found — it may be a folder the user chose and shares on purpose. On
 Windows these calls do nothing and ``%LOCALAPPDATA%``'s ACL is the control.
 
@@ -204,6 +206,11 @@ def config_dir() -> Path:
 
 def db_path() -> Path:
     return config_dir() / "casesorter.db"
+
+
+def backups_dir() -> Path:
+    """Private settings database snapshots, created on demand."""
+    return app_data_dir() / "backups"
 
 
 def token_cache_path() -> Path:
