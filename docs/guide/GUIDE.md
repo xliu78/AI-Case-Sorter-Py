@@ -638,7 +638,8 @@ The left column reads top to bottom in the order you work:
    needs the board connected.
 3. **Label** and **Save image** — the label to file this image under, and
    the button that writes it. The label box remembers every headstamp the
-   model knows, and you can type a new one.
+   model knows, and you can type a new one. **Undo**, beside it, takes back
+   the last save — see [below](#undoing-a-save).
 4. The readouts — the predicted label (when a trained checkpoint and PyTorch
    are both present), how long image processing took, how long the
    prediction took, and a per-step breakdown. Useful for spotting a setup
@@ -659,6 +660,23 @@ model with a hundred-odd headstamps readable.
 **Clicking a headstamp in this list saves the captured case under that
 label and immediately feeds the next one** — the fastest way to work through
 a tray of mixed brass.
+
+### Undoing a save
+
+Saved a case under the wrong headstamp? **Undo** deletes the image you saved
+last, updates the counts and says which label it undid. Click it again to step
+back through earlier saves, newest first. It covers both ways of saving:
+**Save image** and clicking a headstamp in the counts list.
+
+- It only deletes images you saved on this page since the app started and since
+  you last switched models. After either, the button is dimmed; use **Images…**
+  on the [Models](#models) page instead.
+- It doesn't move the machine. The case has already dropped, so to save it
+  under the right label you have to feed it again.
+- A new label you typed stays in the headstamp list, with its count back down.
+- An image you have since deleted or moved to another headstamp is left alone;
+  Undo says it was already gone. If an image can't be deleted, Undo tells you
+  and keeps it, so you can try again.
 
 ### Training a model
 

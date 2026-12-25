@@ -26,6 +26,7 @@ pytest.importorskip("PySide6")
 from PySide6.QtWidgets import QListView
 
 from sorter import paths
+from sorter.data import image_store
 from sorter.data.models import TrainingConfig
 from sorter.data.repository import HeadstampRepo, ModelRepo, SettingsRepo
 from sorter.training.dataset import parse_label
@@ -38,6 +39,7 @@ from sorter.ui.train_page import (
     PREDICTED_TEXT,
     UNAVAILABLE_TITLE_AI,
     UNAVAILABLE_TITLE_FOREIGN,
+    UndoEntry,
 )
 
 from .conftest import drain_until, seed_model
@@ -348,6 +350,193 @@ def test_clicking_a_count_row_before_a_feed_says_so(page, config) -> None:
 
     assert "Feed first" in page.status_label.text()
     assert image_names(model_id) == []
+
+
+# ----- undo ------------------------------------------------------------------
+
+
+def _save(page: Any, window: Any, label: str) -> Path:
+    do_feed(page, window)
+    dest = page.save_current(label)
+    assert dest is not None
+    return dest
+
+
+def test_undo_removes_exactly_the_saved_file_and_restores_the_count(connected, window, config) -> None:
+    model_id = activate(config, {"9mm FC": 1})
+    images = paths.model_images_dir(model_id)
+    images.mkdir(parents=True, exist_ok=True)
+    (images / "9mm FC__123.jpg").write_bytes(b"x")
+    connected.refresh()
+    assert not connected.undo_button.isEnabled()
+
+    _save(connected, window, "9mm FC")
+    assert connected.counts() == {"9mm FC": 2}
+    assert connected.undo_button.isEnabled()
+    slots = list(window.broker.slots)
+
+    connected.undo_button.click()
+
+    assert image_names(model_id) == ["9mm FC__123.jpg"]
+    assert connected.counts() == {"9mm FC": 1}
+    assert connected.status_label.text() == "Undid the save as 9mm FC."
+    assert not connected.undo_button.isEnabled()
+
+    # Pre-existing images are out of reach, however often it is called.
+    connected.undo_last_save()
+    assert image_names(model_id) == ["9mm FC__123.jpg"]
+    # And the board was never asked to do anything.
+    assert window.broker.slots == slots
+    assert not connected._feed_in_flight
+
+
+def test_repeated_undo_steps_back_newest_first(connected, window, config) -> None:
+    model_id = activate(config, {"9mm FC": 1, "S&B": 2})
+    connected.refresh()
+    saved = [_save(connected, window, label).name for label in ("9mm FC", "S&B", "9mm FC")]
+
+    for remaining in (2, 1, 0):
+        assert connected.undo_button.isEnabled()
+        connected.undo_button.click()
+        assert image_names(model_id) == sorted(saved[:remaining])
+
+    assert connected.counts() == {"9mm FC": 0, "S&B": 0}
+    assert not connected.undo_button.isEnabled()
+
+
+@pytest.mark.parametrize("route", ["save button", "counts row"])
+def test_undo_covers_every_save_route_and_the_feed_it_chains(qapp, connected, window, config, route) -> None:
+    model_id = activate(config, {"9mm FC": 1})
+    connected.refresh()
+    do_feed(connected, window)
+
+    if route == "save button":
+        connected.label_combo.setCurrentText("9mm FC")
+        connected.save_button.click()
+    else:
+        connected.counts_list.itemClicked.emit(connected.counts_list.item(0))
+    assert len(image_names(model_id)) == 1
+
+    def chained_feed_landed() -> bool:
+        qapp.processEvents()
+        return window.camera.captures == 2 and not connected._feed_in_flight
+
+    assert drain_until(window, chained_feed_landed), "the save never chained into a feed"
+    assert connected.undo_button.isEnabled()
+
+    connected.undo_button.click()
+
+    assert image_names(model_id) == []
+    assert connected.counts() == {"9mm FC": 0}
+    # The next case, already captured, is still there to be labelled.
+    assert connected.save_button.isEnabled()
+    assert len(window.broker.slots) == 2
+
+
+def test_undo_of_a_file_already_gone_is_a_no_op(connected, window, config) -> None:
+    model_id = activate(config, {"9mm FC": 1})
+    connected.refresh()
+    first = _save(connected, window, "9mm FC")
+    _save(connected, window, "9mm FC").unlink()
+
+    connected.undo_button.click()
+
+    assert image_names(model_id) == [first.name]
+    assert "already gone" in connected.status_label.text()
+    assert window.notify.calls == []
+
+    connected.undo_button.click()
+    assert image_names(model_id) == []
+
+
+def test_a_failed_undo_is_reported_and_can_be_retried(connected, window, config, monkeypatch) -> None:
+    model_id = activate(config, {"9mm FC": 1})
+    connected.refresh()
+    dest = _save(connected, window, "9mm FC")
+
+    with monkeypatch.context() as patched:
+        patched.setattr("sorter.ui.train_page.image_store.delete", lambda _path: False)
+        connected.undo_button.click()
+
+    assert window.notify.titles == ["Undo failed"]
+    assert dest.name in window.notify.calls[0][1]
+    assert "Couldn't undo 9mm FC" in connected.status_label.text()
+    assert image_names(model_id) == [dest.name]
+    assert connected.counts() == {"9mm FC": 1}
+    assert connected.undo_button.isEnabled()
+
+    connected.undo_button.click()
+    assert image_names(model_id) == []
+
+
+def test_an_undo_entry_can_hold_several_files_and_retries_only_what_failed(
+    connected, window, config, monkeypatch
+) -> None:
+    model_id = activate(config, {"9mm FC": 1})
+    connected.refresh()
+    first, second = (_save(connected, window, "9mm FC") for _ in range(2))
+    connected._undo_history = [UndoEntry("9mm FC", frozenset({first, second}))]
+    real_delete = image_store.delete
+
+    with monkeypatch.context() as patched:
+        patched.setattr("sorter.ui.train_page.image_store.delete", lambda p: p != first and real_delete(p))
+        connected.undo_button.click()
+
+    assert image_names(model_id) == [first.name]
+    assert connected._undo_history == [UndoEntry("9mm FC", frozenset({first}))]
+
+    connected.undo_button.click()
+    assert image_names(model_id) == []
+
+
+def test_changing_the_active_model_clears_the_undo_history(connected, window, config) -> None:
+    first_id = activate(config, {"9mm FC": 1})
+    connected.refresh()
+    dest = _save(connected, window, "9mm FC")
+
+    activate(config, {"9mm FC": 1}, name="Other model")
+    window.bus.post("mode/changed", {})
+    assert drain_until(window, lambda: not connected.undo_button.isEnabled())
+
+    # Coming back doesn't bring the history with it.
+    SettingsRepo(config.db).set_active_model_id(first_id)
+    window.bus.post("mode/changed", {})
+    assert drain_until(window, lambda: connected.counts() == {"9mm FC": 1})
+    assert not connected.undo_button.isEnabled()
+    connected.undo_last_save()
+    assert dest.exists()
+
+
+@pytest.mark.parametrize("save_first", [False, True])
+def test_undo_ignores_the_old_model_before_mode_changed_arrives(connected, window, config, save_first) -> None:
+    """The setting changes before the event is drained; a click can land between."""
+    activate(config, {"9mm FC": 1})
+    connected.refresh()
+    old = _save(connected, window, "9mm FC")
+    do_feed(connected, window)
+    new_id = activate(config, {"9mm FC": 1}, name="Other model")
+
+    if save_first:
+        connected.save_current("9mm FC")
+        connected.undo_button.click()
+    connected.undo_button.click()
+
+    assert old.exists()
+    assert image_names(new_id) == []
+    assert not connected.undo_button.isEnabled()
+
+
+def test_a_headstamp_edit_keeps_the_undo_history(connected, window, config) -> None:
+    """``mode/changed`` also announces headstamp edits; the model is the same."""
+    model_id = activate(config, {"9mm FC": 1})
+    connected.refresh()
+    _save(connected, window, "9mm FC")
+
+    HeadstampRepo(config.db).add(model_id, "S&B", 2)
+    window.bus.post("mode/changed", {"reason": "headstamps", "model_id": model_id})
+    assert drain_until(window, lambda: "S&B" in connected.counts())
+
+    assert connected.undo_button.isEnabled()
 
 
 def test_a_clicked_row_is_still_visually_selected(connected, config) -> None:
