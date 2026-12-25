@@ -464,6 +464,13 @@ between them from the Sort page's template dropdown.
 - **Seeding/upgrade:** the first read of a scope with no rows creates "Default"
   holding whatever is currently assigned, so existing installs keep their layout.
   The last template in a scope can't be deleted.
+- **Clear slots** (Sort page, beside Reset counts):
+  `Config.clear_slot_assignments(mode)` empties one mode's live layout — parent
+  slots included — and the active template with it, in one transaction with one
+  template sync. `QtMainWindow.clear_slots` confirms through `win.confirm`
+  (naming the template, Cancel the default), refuses during a run or a manual
+  feed (`_is_running` / `_manual_feeds`), and posts `run/assignment_changed`
+  like a card edit so the Catch-All panel follows. Counts are not touched.
 
 ### Hardware control (`sorter/hardware/`)
 - **`serial_broker.py`** — `SerialBroker`: ASCII command protocol over UART
@@ -1091,7 +1098,7 @@ are `dialog_*.py`.
   `S&B` would render `SB` (#164). The widget's `text()` then reads back
   escaped: key on the name, never on the text.
 - **The notify/confirm seam.** Anything that would open a native modal —
-  `win.notify`, a page's `confirm` / `ask_text` / `ask_open_path` /
+  `win.notify`, `win.confirm`, a page's `confirm` / `ask_text` / `ask_open_path` /
   `ask_save_path` / `ask_import_choice` — is an **instance attribute**, not a
   method, so a test replaces it and nothing blocks. Keep it that way: a
   `QMessageBox` called directly from a handler is untestable offscreen.

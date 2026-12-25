@@ -682,6 +682,19 @@ class Config:
                 if int(p.slot) != desired:
                     self.parents_repo.update_slot(p.id, desired)
 
+    def clear_slot_assignments(self, mode: str | None = None) -> None:
+        """Unassign every slot for `mode`, leaving the catch-all as the only bin.
+
+        Standard mode zeroes every headstamp *and* parent slot; package mode
+        empties the package slot map. The other mode is untouched. The active
+        template mirrors the live layout, so it ends up empty too. One
+        transaction and one template sync, however many headstamps there are.
+        """
+        mode = self._resolve_template_mode(mode)
+        with self.db.transaction() as _:
+            self.apply_slot_assignments(None, mode)
+            self.sync_active_slot_template(mode)
+
     def list_slot_templates(self, mode: str | None = None) -> list[SlotTemplate]:
         """Templates for the active model + `mode`, newest scope seeded lazily.
 

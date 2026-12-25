@@ -281,6 +281,14 @@ STORE_IMAGES_WARNING_TEXT = (
 # Community model settings (issue #29, A24/A25). The fetch fires on entering
 # Sort with a community model active and is fail-open throughout: anything that
 # goes wrong leaves the local floor, the local opt-in and no prompts.
+CLEAR_SLOTS_TITLE = "Clear slots"
+CLEAR_SLOTS_TOOLTIP = "Unassign every headstamp from every slot. Counts are kept."
+CLEAR_SLOTS_BUSY_TEXT = "Wait until sorting has stopped before clearing the slots."
+CLEAR_SLOTS_TEXT = (
+    "Unassign every headstamp from every slot? Every case will then drop in the Catch-All.\n\n"
+    "This also empties the active sorting template, “{template}”. "
+    "Other templates and the counts are kept."
+)
 MODEL_UPDATE_BUTTON = "Model update: v{version}"
 NOTES_BUTTON = "Moderator notes ({count})"
 FEEDBACK_BLOCKED_STATUS = "Feedback paused by the model's moderator."
@@ -358,6 +366,9 @@ class QtMainWindow(QMainWindow):
         self.broker: Any | None = None
         self.run_controller: RunController | None = None
         self._is_running = False
+        # Manual feeds still on a worker. A count, because the button allows
+        # a second click before the first cycle has finished.
+        self._manual_feeds = 0
         self._master_count = 0
         self._templates: list[Any] = []
         self.headstamp_assign_dialog: HeadstampAssignDialog | None = None
@@ -374,6 +385,7 @@ class QtMainWindow(QMainWindow):
         self._model_update: tuple[str, int, int, Any] | None = None
         # Modal seams (CLAUDE.md §5): instance attributes, so a test replaces
         # them and nothing blocks offscreen.
+        self.confirm: Callable[[str, str], bool] = self._ask
         self.open_notes_dialog: Callable[[], None] = self._open_notes_dialog
         self.open_model_update_dialog: Callable[[], None] = self._open_model_update_dialog
         # Before _build_ui: set_status records into it from the first page on.
@@ -711,6 +723,10 @@ class QtMainWindow(QMainWindow):
         reset = QPushButton("Reset counts", holder)
         reset.clicked.connect(self.reset_counts)
         header.addWidget(reset)
+        self.clear_slots_button = QPushButton("Clear slots", holder)
+        self.clear_slots_button.setToolTip(CLEAR_SLOTS_TOOLTIP)
+        self.clear_slots_button.clicked.connect(self.clear_slots)
+        header.addWidget(self.clear_slots_button)
         self._add_template_group(holder, header)
         column.addLayout(header)
 
@@ -1816,6 +1832,24 @@ class QtMainWindow(QMainWindow):
             reset()
         self.set_status("Counters reset.")
 
+    def clear_slots(self) -> None:
+        """Unassign every slot in the current run mode. The counts stay.
+
+        Posts the same event a slot-card edit does, which is what makes the
+        Catch-All panel drop its label-to-slot snapshot.
+        """
+        if self._is_running or self._manual_feeds:
+            self.notify("Sorting in progress", CLEAR_SLOTS_BUSY_TEXT)
+            return
+        mode = self.config.slot_template_mode()
+        template = self.config.active_slot_template(mode)
+        if not self.confirm(CLEAR_SLOTS_TITLE, CLEAR_SLOTS_TEXT.format(template=template.name)):
+            return
+        self.config.clear_slot_assignments(mode)
+        self._refresh_sort_grid()
+        self._post_assignment_changed()
+        self.set_status(f"Cleared every slot in sorting template “{template.name}”.")
+
     def reset_catch_all_counts(self) -> None:
         """Zero slot 0 and the Catch-All breakdown. The other cards and the master count stay.
 
@@ -2440,6 +2474,11 @@ class QtMainWindow(QMainWindow):
         """User-facing warning. Tests patch this — never let a modal open there."""
         QMessageBox.warning(self, title, text)
 
+    def _ask(self, title: str, text: str) -> bool:
+        """Yes or Cancel, with Cancel the default."""
+        buttons = QMessageBox.StandardButton
+        return QMessageBox.question(self, title, text, buttons.Yes | buttons.Cancel, buttons.Cancel) == buttons.Yes
+
     def _ai_credentials_missing(self) -> bool:
         """HTTP classification can't run without an API key and a model name.
 
@@ -2531,7 +2570,13 @@ class QtMainWindow(QMainWindow):
         if controller is None or self._is_running:
             return
         # One cycle blocks on the board; the bus carries the result back.
-        self.run_worker(controller.cycle_once)
+        self._manual_feeds += 1
+        self._update_run_buttons()
+        self.run_worker(controller.cycle_once, on_done=self._on_manual_feed_done, on_error=self._on_manual_feed_done)
+
+    def _on_manual_feed_done(self, _result: Any) -> None:
+        self._manual_feeds -= 1
+        self._update_run_buttons()
 
     def _on_run_started(self) -> None:
         # Counts survive Stop/Start on purpose: operators stop to clear a jam
@@ -2556,6 +2601,8 @@ class QtMainWindow(QMainWindow):
         self.run_button.setText(RUN_STOP_TEXT if running else RUN_START_TEXT)
         self._set_button_role(self.run_button, "danger" if running else "action")
         self.action_buttons["Manual feed"].setEnabled(connected and not running)
+        # Needs no board: only a run or a manual feed locks the layout.
+        self.clear_slots_button.setEnabled(not running and not self._manual_feeds)
         for button in (self.run_button, self.action_buttons["Manual feed"]):
             button.setToolTip("" if connected else "Connect to the board first")
         # The Train page's Feed drives the same board.
