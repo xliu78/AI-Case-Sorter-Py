@@ -16,6 +16,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from sorter.data.config import Config
+from sorter.hardware import image_proc
 from sorter.ui import settings_camera, settings_imageproc
 
 from .conftest import drain_until
@@ -205,6 +206,8 @@ def test_widgets_reflect_config_defaults(window) -> None:
     assert section.param2_spin.value() == 60
     assert section.min_radius_spin.value() == 150
     assert section.max_radius_spin.value() == 250
+    assert section.strategy_combo.currentData() == "hough"
+    assert section.region_group.isHidden()
     assert section.primer_mode_combo.currentData() == "hide"
     assert section.primer_radius_spin.value() == 135
     assert section.led_slider.value() == 130
@@ -241,43 +244,39 @@ def test_changing_primer_radius_persists_the_key(window, config) -> None:
 
 
 def test_capture_runs_the_pipeline_against_the_new_frame(window, monkeypatch) -> None:
-    calls = {"detect": 0, "overlay": 0, "crop": 0, "mask": 0}
+    calls = {"crop": 0, "overlay": 0, "mask": 0}
     frame = np.zeros((480, 640, 3), np.uint8)
 
-    def fake_detect(_frame, _params):
-        calls["detect"] += 1
-        return (10.0, 20.0, 30.0)
-
-    def fake_overlay(frame_arg, _detection):
+    def fake_overlay(frame_arg, detection, region):
         calls["overlay"] += 1
+        assert detection == (10.0, 20.0, 30.0)
+        assert region is None
         return frame_arg
 
     def fake_crop(_frame, _cfg):
         calls["crop"] += 1
-        return np.zeros((480, 480, 3), np.uint8)
+        return np.zeros((480, 480, 3), np.uint8), (10.0, 20.0, 30.0)
 
     def fake_mask(img, _mode, _radius):
         calls["mask"] += 1
         return img
 
-    monkeypatch.setattr(settings_imageproc, "hough_detect", fake_detect)
     monkeypatch.setattr(settings_imageproc, "overlay_detection", fake_overlay)
-    monkeypatch.setattr(settings_imageproc, "crop_headstamp", fake_crop)
+    monkeypatch.setattr(settings_imageproc, "crop_headstamp_with_detection", fake_crop)
     monkeypatch.setattr(settings_imageproc, "apply_primer_mask", fake_mask)
     _stub_camera_frame(window, frame)
     section = settings_imageproc.build_imageproc_section(window)
 
     section.capture()
 
-    assert drain_until(window, lambda: calls["detect"] == 1)
-    assert calls == {"detect": 1, "overlay": 1, "crop": 1, "mask": 1}
+    assert drain_until(window, lambda: calls["crop"] == 1)
+    assert calls == {"crop": 1, "overlay": 1, "mask": 1}
     assert not section.raw_preview_label.pixmap().isNull()
     assert not section.processed_preview_label.pixmap().isNull()
     assert "Detected circle" in window.statusBar().currentMessage()
 
 
 def test_capture_with_no_frame_reports_status(window, monkeypatch) -> None:
-    monkeypatch.setattr(settings_imageproc, "hough_detect", lambda *a, **k: None)
     _stub_camera_frame(window, None)
     section = settings_imageproc.build_imageproc_section(window)
 
@@ -287,7 +286,7 @@ def test_capture_with_no_frame_reports_status(window, monkeypatch) -> None:
 
 
 def test_param_change_reprocesses_the_cached_frame_without_recapturing(window, monkeypatch) -> None:
-    calls = {"detect": 0}
+    calls = {"crop": 0}
     frame = np.zeros((480, 640, 3), np.uint8)
     capture_calls = {"n": 0}
 
@@ -295,37 +294,159 @@ def test_param_change_reprocesses_the_cached_frame_without_recapturing(window, m
         capture_calls["n"] += 1
         return frame
 
-    def fake_detect(_frame, _params):
-        calls["detect"] += 1
-        return None
+    def fake_crop(frame, _config):
+        calls["crop"] += 1
+        return frame, None
 
-    monkeypatch.setattr(settings_imageproc, "hough_detect", fake_detect)
-    monkeypatch.setattr(settings_imageproc, "overlay_detection", lambda f, _d: f)
-    monkeypatch.setattr(settings_imageproc, "crop_headstamp", lambda f, _c: f)
+    monkeypatch.setattr(settings_imageproc, "crop_headstamp_with_detection", fake_crop)
     monkeypatch.setattr(settings_imageproc, "apply_primer_mask", lambda img, _m, _r: img)
     window.camera = types.SimpleNamespace(capture_frame=_capture_frame, latest_frame=lambda: None, stop=lambda: None)
     section = settings_imageproc.build_imageproc_section(window)
     section.capture()
-    assert drain_until(window, lambda: calls["detect"] == 1)
+    assert drain_until(window, lambda: calls["crop"] == 1)
     assert capture_calls["n"] == 1
 
     section.min_dist_spin.setValue(999)  # in-process signal, no worker/drain needed
 
-    assert calls["detect"] == 2
+    assert calls["crop"] == 2
     assert capture_calls["n"] == 1  # reprocessed the cached frame, no new capture
 
 
 def test_reprocess_is_a_noop_before_any_capture(window, monkeypatch) -> None:
-    calls = {"detect": 0}
-    monkeypatch.setattr(
-        settings_imageproc, "hough_detect", lambda *a, **k: (calls.__setitem__("detect", calls["detect"] + 1), None)[1]
-    )
+    def unexpected_crop(*_args):
+        pytest.fail("No crop is possible until a frame is captured")
+
+    monkeypatch.setattr(settings_imageproc, "crop_headstamp_with_detection", unexpected_crop)
     section = settings_imageproc.build_imageproc_section(window)
 
     section.min_dist_spin.setValue(321)
 
-    assert calls["detect"] == 0
     assert section.raw_preview_label.text() == "No frame"
+
+
+def test_detection_layout_keeps_previews_tall_and_hides_manual_hough_controls(window, qapp) -> None:
+    from PySide6.QtCore import Qt
+
+    # Exercise the compact viewport below the shell's 660 px minimum.
+    window.setMinimumHeight(640)
+    window.resize(960, 640)
+    window.show()
+    before_settings = window.pages.minimumSizeHint().height()
+    # Select the section before opening Settings so Camera doesn't show first.
+    window.settings_list.setCurrentItem(
+        window.settings_list.findItems("Image Processing", Qt.MatchFlag.MatchExactly)[0]
+    )
+    window.go_to_activity("Settings")
+    section = window.settings_pages.currentWidget()
+    assert isinstance(section, settings_imageproc.ImageProcSection)
+
+    # Start in Automatic, then verify both transitions out of Manual.
+    for strategy in ("hough", "manual", "hybrid", "manual", "hough"):
+        section.strategy_combo.setCurrentIndex(section.strategy_combo.findData(strategy))
+        qapp.processEvents()
+        for preview in (section.raw_preview_label, section.processed_preview_label):
+            assert preview.height() >= 320
+            assert section.capture_button.geometry().bottom() < preview.geometry().top()
+            if strategy != "hough":
+                assert section.region_group.isVisible()
+                assert section.region_group.geometry().bottom() < preview.geometry().top()
+            else:
+                assert section.region_group.isHidden()
+        assert all(widget.isVisible() == (strategy != "manual") for widget in section._hough_controls)
+        assert section.case_floor_spin.isVisible()
+
+    window.go_to_activity("Sort")
+    qapp.processEvents()
+    assert window.pages.minimumSizeHint().height() == before_settings
+
+
+def test_region_click_mapping_and_source_pixel_nudges(window, config) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtTest import QTest
+
+    section = settings_imageproc.build_imageproc_section(window)
+    section.resize(840, 680)
+    section.show()
+    section.strategy_combo.setCurrentIndex(section.strategy_combo.findData("manual"))
+    assert section.region_group.isVisible()
+    assert not section.region_group.isEnabled()
+    assert section.min_dist_spin.isHidden()
+    assert section.case_floor_spin.isEnabled()
+    section.primer_mode_combo.setCurrentIndex(section.primer_mode_combo.findData("none"))
+
+    # A horizontal gradient makes a one-pixel horizontal crop change visible.
+    frame = np.broadcast_to(np.arange(640, dtype=np.uint8)[None, :, None], (480, 640, 3)).copy()
+    section._on_captured(frame)
+    label = section.raw_preview_label
+    label.setFixedSize(320, 320)  # 320x240 image, with 40 px top/bottom borders.
+    assert section.region_group.isEnabled()
+
+    old_region = dict(config.image_proc["region"])
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(81, 39))
+    assert config.image_proc["region"] == old_region
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(81, 120))
+    spins = section.region_spins
+    assert [spin.value() for spin in spins.values()] == [162, 160, 216]
+    actual = section.processed_preview_label.pixmap().toImage()
+
+    for spin in spins.values():
+        assert spin.singleStep() == 1
+        spin.stepUp()
+    assert [spin.value() for spin in spins.values()] == [163, 161, 217]
+    cfg = Config(config.db).load().image_proc
+    assert cfg["strategy"] == "manual"
+    assert cfg["region"] == image_proc.region_from_pixels((163, 161, 217), 640, 480)
+    preview = section.processed_preview_label.pixmap()
+    assert preview.toImage() != actual
+    expected = QPixmap.fromImage(window.frame_to_image(image_proc.crop_headstamp(frame, cfg))).scaled(
+        preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+    )
+    assert preview.toImage() == expected.toImage()
+
+    label.setFixedSize(640, 360)  # 480x360 image, with 80 px left/right borders.
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(79, 90))
+    assert spins["x"].value() == 163
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(230, 90))
+    assert (spins["x"].value(), spins["y"].value()) == (200, 120)
+
+    section.strategy_combo.setCurrentIndex(section.strategy_combo.findData("hybrid"))
+    assert section.min_dist_spin.isVisible()
+    section.strategy_combo.setCurrentIndex(section.strategy_combo.findData("hough"))
+    assert section.region_group.isHidden()
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(225, 75))
+    assert (spins["x"].value(), spins["y"].value()) == (200, 120)
+    section.close()
+
+
+def test_model_switch_restores_detection_mode_and_region(window, config) -> None:
+    from sorter.data.models import DEFAULT_DETECTION_REGION, ImageProcessingConfig
+    from sorter.data.repository import ModelRepo
+
+    section = settings_imageproc.build_imageproc_section(window)
+    region = {"x": 0.22, "y": 0.63, "radius": 0.37}
+    hybrid = _make_model(config, "Hybrid", image_processing=ImageProcessingConfig(strategy="hybrid", region=region))
+    legacy = _make_model(config, "Legacy", image_processing=ImageProcessingConfig(strategy="linescan"))
+    _activate(window, hybrid.id)
+    assert section.strategy_combo.currentData() == "hybrid"
+    assert config.image_proc["region"] == region
+
+    section._on_captured(np.zeros((480, 640, 3), dtype=np.uint8))
+    section.region_spins["radius"].stepUp()
+    edited = config.image_proc["region"]
+    assert edited["x"] == region["x"]
+    assert edited["y"] == region["y"]
+    assert edited["radius"] == (round(region["radius"] * 480) + 1) / 480
+    stored = ModelRepo(config.db).get(hybrid.id)
+    assert stored is not None
+    assert stored.image_processing.region == edited
+
+    _activate(window, legacy.id)
+    assert section.strategy_combo.currentData() == config.image_proc["strategy"] == "hough"
+    assert config.image_proc["region"] == DEFAULT_DETECTION_REGION
+    _activate(window, hybrid.id)
+    assert section.strategy_combo.currentData() == config.image_proc["strategy"] == "hybrid"
+    assert config.image_proc["region"] == edited
 
 
 # ----- LED brightness ------------------------------------------------------------

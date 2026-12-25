@@ -17,7 +17,7 @@ import logging
 from typing import Any
 
 from .db import Database
-from .models import SLOT_TEMPLATE_MODES, SlotTemplate
+from .models import DEFAULT_DETECTION_REGION, SLOT_TEMPLATE_MODES, SlotTemplate
 from .repository import (
     HeadstampParentRepo,
     HeadstampRepo,
@@ -102,6 +102,7 @@ DEFAULTS: dict[str, Any] = {
     },
     "image_proc": {
         "strategy": "hough",
+        "region": dict(DEFAULT_DETECTION_REGION),
         "primer_mode": "hide",
         "primer_radius": 135,
         "hough": {

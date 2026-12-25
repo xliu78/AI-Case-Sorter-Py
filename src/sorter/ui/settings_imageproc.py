@@ -1,10 +1,10 @@
-"""Settings -> Image Proc page: Hough tuning, primer mask, LED, before/after preview.
+"""Settings -> Image Proc page: detection modes, primer mask, LED and previews.
 
 Pipeline reference: ``sorter/hardware/image_proc.py``.
 
 Every control persists to ``Config`` on change — no separate Save step — and
 reprocesses the last-captured frame against it. The line-scan strategy stays
-dormant and UI-hidden (``crop_headstamp`` always picks Hough).
+dormant and UI-hidden.
 
 The reason this page listens on the bus: crop and primer
 settings belong to the model (case diameter and primer size are cartridge
@@ -22,8 +22,8 @@ from __future__ import annotations
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QMouseEvent, QPixmap, QResizeEvent
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
@@ -40,16 +40,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..data.models import ImageProcessingConfig, Model
+from ..data.models import DEFAULT_DETECTION_REGION, ImageProcessingConfig, Model
 from ..data.repository import ModelRepo
 from ..hardware.image_proc import (
     CASE_MIN_DISC_BRIGHTNESS,
-    HoughParams,
     apply_primer_mask,
-    crop_headstamp,
+    crop_headstamp_with_detection,
+    detection_strategy,
     disc_brightness,
-    hough_detect,
     overlay_detection,
+    region_from_pixels,
+    region_to_pixels,
 )
 from .message_log import ERROR
 
@@ -58,8 +59,10 @@ PRIMER_MODES: tuple[tuple[str, str], ...] = (
     ("Keep primer area only", "use"),
     ("Hide primer", "hide"),
 )
+DETECTION_MODES = (("Automatic", "hough"), ("Manual", "manual"), ("Hybrid", "hybrid"))
 LED_DEBOUNCE_MS = 500
 LED_RECAPTURE_DELAY_MS = 200
+MIN_PREVIEW_HEIGHT = 320
 
 # A model row still holding these has never had the page's settings written to
 # it, so it inherits whatever the global currently holds instead of resetting it.
@@ -85,15 +88,60 @@ def _write_primer_to(model: Model, mode: str, radius: int) -> None:
     model.image_processing.primer_radius = radius
 
 
+class _FramePreview(QLabel):
+    """Keep the source pixmap for resizing and translate clicks to source pixels."""
+
+    source_clicked = Signal(int, int)
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__("No frame", parent)
+        self._source = QPixmap()
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.setMinimumSize(1, 1)
+        self.setStyleSheet("background-color: #000000; color: #808080;")
+
+    def set_source(self, pixmap: QPixmap) -> None:
+        self._source = pixmap
+        self._rescale()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        self._rescale()
+
+    def _rescale(self) -> None:
+        if not self._source.isNull():
+            self.setPixmap(
+                self._source.scaled(
+                    self.contentsRect().size(),
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+            )
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        shown = self.pixmap()
+        if event.button() == Qt.MouseButton.LeftButton and not shown.isNull():
+            rect = self.contentsRect()
+            x = event.position().x() - rect.x() - (rect.width() - shown.width()) // 2
+            y = event.position().y() - rect.y() - (rect.height() - shown.height()) // 2
+            if 0 <= x < shown.width() and 0 <= y < shown.height():
+                self.source_clicked.emit(
+                    int(x * self._source.width() / shown.width()),
+                    int(y * self._source.height() / shown.height()),
+                )
+        super().mousePressEvent(event)
+
+
 class ImageProcSection(QWidget):
-    """Hough + primer + LED controls, and a before/after preview. State on ``self``.
+    """Detection, primer and LED controls with a before/after preview.
 
     Crop and primer settings follow the active model. ``sync_from_active_model``
     is the one direction of travel: model row → ``config.image_proc`` → widgets,
     run on ``mode/changed``, on show (the model editor edits the same primer
     fields and posts nothing) and at construction. A model still holding the
-    dataclass defaults inherits the global rather than resetting it, so an
-    install that tuned the global before this page existed keeps its tuning.
+    old Hough and primer defaults inherits the global tuning. Detection mode
+    and region always come from the active model, with Automatic as the default.
 
     LED brightness is genuinely global — it is a board setting
     (``serial.init_settings.cameraledlevel``), not a model one.
@@ -113,11 +161,13 @@ class ImageProcSection(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(8)
 
+        column.addLayout(self._build_detection_row())
+        self.region_group = self._build_region_group()
+        column.addWidget(self.region_group)
+        column.addLayout(self._build_preview_row(), 1)
         column.addWidget(self._build_hough_group())
         column.addWidget(self._build_primer_group())
         column.addWidget(self._build_led_group())
-        column.addLayout(self._build_actions_row())
-        column.addLayout(self._build_preview_row(), 1)
 
         self._led_timer = QTimer(self)
         self._led_timer.setSingleShot(True)
@@ -145,6 +195,8 @@ class ImageProcSection(QWidget):
                 cfg.get("primer_radius"),
                 cfg.get("case_min_brightness"),
                 dict(cfg.get("hough") or {}),
+                cfg.get("strategy"),
+                cfg.get("region"),
             )
             if (model.use_primer_mask, model.hide_primer, model.primer_mask_size) != _UNSET_PRIMER:
                 cfg["primer_mode"] = primer_mode_of(model)
@@ -153,11 +205,15 @@ class ImageProcSection(QWidget):
                 cfg["hough"] = {**(cfg.get("hough") or {}), **model.image_processing.hough}
             if model.image_processing.case_min_brightness != ImageProcessingConfig().case_min_brightness:
                 cfg["case_min_brightness"] = int(model.image_processing.case_min_brightness)
+            cfg["strategy"] = detection_strategy({"strategy": model.image_processing.strategy})
+            cfg["region"] = dict(model.image_processing.region)
             after = (
                 cfg.get("primer_mode"),
                 cfg.get("primer_radius"),
                 cfg.get("case_min_brightness"),
                 dict(cfg.get("hough") or {}),
+                cfg.get("strategy"),
+                cfg.get("region"),
             )
             if after != before:
                 self._win.config.save()
@@ -169,6 +225,7 @@ class ImageProcSection(QWidget):
         hough = cfg.get("hough") or {}
         self._syncing = True
         try:
+            self.strategy_combo.setCurrentIndex(self.strategy_combo.findData(detection_strategy(cfg)))
             self.dp_spin.setValue(float(hough.get("dp", 2.0)))
             self.min_dist_spin.setValue(int(hough.get("min_dist", 500)))
             self.param1_spin.setValue(int(hough.get("param1", 100)))
@@ -181,6 +238,7 @@ class ImageProcSection(QWidget):
             self.primer_radius_spin.setValue(int(cfg.get("primer_radius", 135)))
         finally:
             self._syncing = False
+        self._refresh_detection_controls()
         self._reprocess()
 
     def _store_on_active_model(self) -> None:
@@ -191,14 +249,124 @@ class ImageProcSection(QWidget):
         cfg = self._win.config.image_proc
         _write_primer_to(model, str(cfg.get("primer_mode", "hide")), int(cfg.get("primer_radius", 135)))
         model.image_processing.strategy = str(cfg.get("strategy", "hough"))
+        model.image_processing.region = dict(cfg.get("region") or DEFAULT_DETECTION_REGION)
         model.image_processing.hough = dict(cfg.get("hough") or {})
         model.image_processing.case_min_brightness = int(cfg.get("case_min_brightness", CASE_MIN_DISC_BRIGHTNESS))
-        with self._win.config.db.transaction():
-            ModelRepo(self._win.config.db).update(model)
+        ModelRepo(self._win.config.db).update(model)
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
+        self.raw_preview_label.setMinimumHeight(MIN_PREVIEW_HEIGHT)
+        self.processed_preview_label.setMinimumHeight(MIN_PREVIEW_HEIGHT)
         self.sync_from_active_model()
+
+    def hideEvent(self, event: Any) -> None:
+        # QStackedWidget includes hidden pages in its minimum size. Release
+        # this page's extra height so it doesn't enlarge the other activities.
+        self.raw_preview_label.setMinimumHeight(1)
+        self.processed_preview_label.setMinimumHeight(1)
+        # Qt defers the hidden layout's size update. Refresh the size hints
+        # now so the enclosing stack can release the height immediately.
+        column = self.layout()
+        assert column is not None
+        column.activate()
+        parent = self.parentWidget()
+        if parent is not None and (layout := parent.layout()) is not None:
+            layout.invalidate()
+            parent.updateGeometry()
+        super().hideEvent(event)
+
+    # ----- detection mode and region ---------------------------------------
+
+    def _build_detection_row(self) -> QHBoxLayout:
+        row = QHBoxLayout()
+        self.strategy_combo = QComboBox(self)
+        for label, value in DETECTION_MODES:
+            self.strategy_combo.addItem(label, value)
+        row.addWidget(QLabel("Detection mode", self))
+        row.addWidget(self.strategy_combo)
+        self.capture_button = QPushButton("Capture", self)
+        self.capture_button.setObjectName("action")
+        self.capture_button.clicked.connect(self.capture)
+        row.addWidget(self.capture_button)
+        row.addStretch(1)
+        self.strategy_combo.currentIndexChanged.connect(self._on_strategy_changed)
+        return row
+
+    def _build_region_group(self) -> QGroupBox:
+        box = QGroupBox("Region (source pixels)", self)
+        row = QHBoxLayout(box)
+        self.region_spins: dict[str, QSpinBox] = {}
+        for key in ("x", "y", "radius"):
+            spin = QSpinBox(box)
+            spin.setSingleStep(1)
+            spin.setKeyboardTracking(False)
+            label = QLabel(key.capitalize(), box)
+            label.setBuddy(spin)
+            row.addWidget(label)
+            row.addWidget(spin)
+            self.region_spins[key] = spin
+            spin.valueChanged.connect(lambda _value, key=key: self._on_region_nudged(key))
+        row.addStretch()
+        return box
+
+    def _refresh_detection_controls(self) -> None:
+        strategy = self.strategy_combo.currentData()
+        has_region = strategy != "hough"
+        self.region_group.setVisible(has_region)
+        self.region_group.setEnabled(self._raw_frame is not None)
+        hint = "Click the raw preview to set the region centre."
+        self.region_group.setToolTip(hint)
+        self.raw_preview_label.setToolTip(hint if has_region else "")
+        self.raw_preview_label.setCursor(
+            Qt.CursorShape.CrossCursor if has_region and self._raw_frame is not None else Qt.CursorShape.ArrowCursor
+        )
+        for widget in self._hough_controls:
+            widget.setVisible(strategy != "manual")
+        if self._raw_frame is None:
+            return
+        height, width = self._raw_frame.shape[:2]
+        pixels = region_to_pixels(self._win.config.image_proc, width, height)
+        limits = ((0, width - 1), (0, height - 1), (1, min(width, height)))
+        for spin, value, (minimum, maximum) in zip(self.region_spins.values(), pixels, limits, strict=True):
+            with QSignalBlocker(spin):
+                spin.setRange(minimum, maximum)
+                spin.setValue(value)
+
+    def _on_strategy_changed(self, _index: int) -> None:
+        if not self._syncing:
+            self._win.config.image_proc["strategy"] = self.strategy_combo.currentData()
+            self._refresh_detection_controls()
+            self._save_processing()
+
+    def _on_region_clicked(self, x: int, y: int) -> None:
+        if self.strategy_combo.currentData() != "hough":
+            self._write_region(x, y, self.region_spins["radius"].value(), keys=("x", "y"))
+
+    def _on_region_nudged(self, key: str) -> None:
+        self._write_region(
+            self.region_spins["x"].value(),
+            self.region_spins["y"].value(),
+            self.region_spins["radius"].value(),
+            keys=(key,),
+        )
+
+    def _write_region(self, x: int, y: int, radius: int, *, keys: tuple[str, ...]) -> None:
+        if self._raw_frame is None:
+            return
+        height, width = self._raw_frame.shape[:2]
+        cfg = self._win.config.image_proc
+        normalized = region_from_pixels((x, y, radius), width, height)
+        # Keep untouched coordinates at their stored precision after a resolution change.
+        cfg["region"] = {**(cfg.get("region") or {}), **{key: normalized[key] for key in keys}}
+        self._refresh_detection_controls()
+        self._save_processing()
+
+    def _save_processing(self) -> None:
+        with self._win.config.db.transaction():
+            self._win.config.save()
+            self._store_on_active_model()
+        self._reprocess()
 
     # ----- Hough group -----------------------------------------------------
 
@@ -238,7 +406,7 @@ class ImageProcSection(QWidget):
             int(self._win.config.image_proc.get("case_min_brightness", CASE_MIN_DISC_BRIGHTNESS))
         )
         self.case_floor_spin.setToolTip(
-            "End-of-run empty-nest check: a detected disc darker than this does not\n"
+            "End-of-run empty-nest check: a disc darker than this does not\n"
             "count as a case. Capture the EMPTY nest, read its brightness in the\n"
             "status line, set this above it — then capture a case and confirm it\n"
             "reads clear of the floor."
@@ -253,17 +421,20 @@ class ImageProcSection(QWidget):
             ("Max case radius (px)", self.max_radius_spin),
             ("Case brightness floor", self.case_floor_spin),
         )
+        self._hough_controls: list[QWidget] = []
         for idx, (label, widget) in enumerate(fields):
-            grid.addWidget(QLabel(label, box), idx // 3, (idx % 3) * 2)
+            caption = QLabel(label, box)
+            grid.addWidget(caption, idx // 3, (idx % 3) * 2)
             grid.addWidget(widget, idx // 3, (idx % 3) * 2 + 1)
             widget.valueChanged.connect(self._on_hough_changed)
+            if widget is not self.case_floor_spin:
+                self._hough_controls.extend((caption, widget))
         return box
 
     def _on_hough_changed(self, _value: Any = None) -> None:
         if self._syncing:
             return
         cfg = self._win.config.image_proc
-        cfg["strategy"] = "hough"
         cfg["hough"] = {
             "dp": float(self.dp_spin.value()),
             "min_dist": int(self.min_dist_spin.value()),
@@ -273,9 +444,7 @@ class ImageProcSection(QWidget):
             "max_radius": int(self.max_radius_spin.value()),
         }
         cfg["case_min_brightness"] = int(self.case_floor_spin.value())
-        self._win.config.save()
-        self._store_on_active_model()
-        self._reprocess()
+        self._save_processing()
 
     # ----- Primer group ------------------------------------------------------
 
@@ -309,9 +478,7 @@ class ImageProcSection(QWidget):
         cfg = self._win.config.image_proc
         cfg["primer_mode"] = self.primer_mode_combo.currentData()
         cfg["primer_radius"] = int(self.primer_radius_spin.value())
-        self._win.config.save()
-        self._store_on_active_model()
-        self._reprocess()
+        self._save_processing()
 
     # ----- LED group -----------------------------------------------------------
 
@@ -364,36 +531,18 @@ class ImageProcSection(QWidget):
         except Exception as exc:
             self._win.set_status(f"LED send failed: {exc}", level=ERROR)
 
-    # ----- actions + preview -----------------------------------------------
-
-    def _build_actions_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        self.capture_button = QPushButton("Capture", self)
-        self.capture_button.setObjectName("action")
-        self.capture_button.clicked.connect(self.capture)
-        row.addWidget(self.capture_button)
-        row.addStretch(1)
-        return row
+    # ----- preview ----------------------------------------------------------
 
     def _build_preview_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        self.raw_preview_label = self._preview_label()
+        self.raw_preview_label = _FramePreview(self)
+        self.raw_preview_label.source_clicked.connect(self._on_region_clicked)
         row.addWidget(self.raw_preview_label, 1)
         arrow = QLabel("→", self)
         row.addWidget(arrow)
-        self.processed_preview_label = self._preview_label()
+        self.processed_preview_label = _FramePreview(self)
         row.addWidget(self.processed_preview_label, 1)
         return row
-
-    def _preview_label(self) -> QLabel:
-        label = QLabel("No frame", self)
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        # Ignored + tiny minimum, same reasoning as the Sort preview: a fixed
-        # size hint from the pixmap would ratchet the layout on every frame.
-        label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        label.setMinimumSize(1, 1)
-        label.setStyleSheet("background-color: #000000; color: #808080;")
-        return label
 
     def capture(self) -> None:
         self._win.run_worker(
@@ -407,6 +556,7 @@ class ImageProcSection(QWidget):
             self._win.set_status("No camera frame available.")
             return
         self._raw_frame = frame
+        self._refresh_detection_controls()
         self._reprocess()
 
     def _on_capture_error(self, exc: Exception) -> None:
@@ -417,32 +567,34 @@ class ImageProcSection(QWidget):
         if self._raw_frame is None:
             return
         cfg = self._win.config.image_proc
-        params = HoughParams.from_dict(cfg.get("hough", {}))
-        detection = hough_detect(self._raw_frame, params)
-        preview = overlay_detection(self._raw_frame, detection)
-        if detection is None:
-            self._win.set_status("No circle detected within radius bounds.")
+        strategy = detection_strategy(cfg)
+        height, width = self._raw_frame.shape[:2]
+        region = region_to_pixels(cfg, width, height) if strategy != "hough" else None
+        cropped, detection = crop_headstamp_with_detection(self._raw_frame, cfg)
+        preview = overlay_detection(self._raw_frame, detection, region)
+        disc = region if strategy == "manual" else detection
+        if disc is None:
+            message = (
+                "No circle detected in the selected region. Cropping to the region."
+                if strategy == "hybrid"
+                else "No circle detected within radius bounds."
+            )
+            self._win.set_status(message)
         else:
-            cx, cy, r = detection
+            cx, cy, r = disc
             # The disc brightness is what the end-of-brass flush compares to
             # the case floor — showing it here is how the floor gets tuned.
-            brightness = disc_brightness(self._raw_frame, detection)
+            brightness = disc_brightness(self._raw_frame, disc)
             floor = int(cfg.get("case_min_brightness", CASE_MIN_DISC_BRIGHTNESS))
             self._win.set_status(
-                f"Detected circle: r={r:.0f} px at ({cx:.0f}, {cy:.0f}). "
+                f"{'Manual region' if strategy == 'manual' else 'Detected circle'}: "
+                f"r={r:.0f} px at ({cx:.0f}, {cy:.0f}). "
                 f"Disc brightness {brightness:.0f} (case floor {floor})."
             )
 
-        cropped = crop_headstamp(self._raw_frame, cfg)
-        cropped = apply_primer_mask(cropped, self.primer_mode_combo.currentData(), int(self.primer_radius_spin.value()))
-        self._show(self.raw_preview_label, preview)
-        self._show(self.processed_preview_label, cropped)
-
-    def _show(self, label: QLabel, frame: np.ndarray) -> None:
-        pixmap = QPixmap.fromImage(self._win.frame_to_image(frame))
-        label.setPixmap(
-            pixmap.scaled(label.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        )
+        cropped = apply_primer_mask(cropped, cfg.get("primer_mode", "none"), int(cfg.get("primer_radius", 0)))
+        self.raw_preview_label.set_source(QPixmap.fromImage(self._win.frame_to_image(preview)))
+        self.processed_preview_label.set_source(QPixmap.fromImage(self._win.frame_to_image(cropped)))
 
 
 def build_imageproc_section(win: Any) -> ImageProcSection:

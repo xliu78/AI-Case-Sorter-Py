@@ -1,6 +1,6 @@
 """Image processing pipeline.
 
-Two crop strategies behind a common signature and a separate primer-mask step.
+Automatic, Manual and Hybrid crops share a pipeline and a primer-mask step.
 Output is always a 480x480 BGR uint8 frame on a black background.
 
 Ports the relevant pieces of the legacy app's image processing: the line-scan
@@ -10,13 +10,19 @@ clip-to-circle / primer-mask steps.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from operator import itemgetter
 from typing import Any
 
 import cv2
 import numpy as np
 
+from ..data.models import DEFAULT_DETECTION_REGION
+
 OUTPUT_SIZE = 480
+type Circle = tuple[float, float, float]
+type PixelCircle = tuple[int, int, int]
 
 
 # ----- public params -----------------------------------------------------------
@@ -63,11 +69,12 @@ class LineScanParams:
 # ----- canvas helpers ----------------------------------------------------------
 
 
-def _clip_to_circle(src: np.ndarray, center: tuple[int, int], radius: int) -> np.ndarray:
+def _clip_to_circle(src: np.ndarray, center: tuple[int, int], radius: int, *, pad_edges: bool = False) -> np.ndarray:
     """Paste a circular ROI from `src` onto a 480x480 black canvas.
 
     Destination ROI is the full 480x480; source rectangle is the square
-    bounding box of the circle, resized to fit.
+    bounding box of the circle, resized to fit. Pad missing pixels before
+    resizing when the crop must keep the requested centre and scale.
     """
     if radius <= 0:
         return np.zeros((OUTPUT_SIZE, OUTPUT_SIZE, 3), dtype=np.uint8)
@@ -81,6 +88,12 @@ def _clip_to_circle(src: np.ndarray, center: tuple[int, int], radius: int) -> np
         return np.zeros((OUTPUT_SIZE, OUTPUT_SIZE, 3), dtype=np.uint8)
 
     roi = src[top:bottom, left:right]
+    if pad_edges and (right - left != 2 * radius or bottom - top != 2 * radius):
+        padded = np.zeros((2 * radius, 2 * radius, 3), dtype=src.dtype)
+        x = left - (cx - radius)
+        y = top - (cy - radius)
+        padded[y : y + roi.shape[0], x : x + roi.shape[1]] = roi
+        roi = padded
     resized = cv2.resize(roi, (OUTPUT_SIZE, OUTPUT_SIZE), interpolation=cv2.INTER_CUBIC)
 
     canvas = np.zeros((OUTPUT_SIZE, OUTPUT_SIZE, 3), dtype=np.uint8)
@@ -93,7 +106,7 @@ def _clip_to_circle(src: np.ndarray, center: tuple[int, int], radius: int) -> np
 # ----- Hough strategy ----------------------------------------------------------
 
 
-def hough_detect(frame_bgr: np.ndarray, params: HoughParams) -> tuple[float, float, float] | None:
+def hough_detect(frame_bgr: np.ndarray, params: HoughParams) -> Circle | None:
     """Run cv2.HoughCircles and return (cx, cy, r) for the LARGEST circle, or None.
 
     HoughCircles sorts results by accumulator vote count, but for a brass
@@ -102,6 +115,10 @@ def hough_detect(frame_bgr: np.ndarray, params: HoughParams) -> tuple[float, flo
     case, taking the largest detection within [min_radius, max_radius]
     reliably picks the brass rim whenever both are detected.
     """
+    return max(_hough_candidates(frame_bgr, params), key=itemgetter(2), default=None)
+
+
+def _hough_candidates(frame_bgr: np.ndarray, params: HoughParams) -> list[Circle]:
     gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
     gray = cv2.GaussianBlur(gray, (9, 9), 2)
 
@@ -115,15 +132,15 @@ def hough_detect(frame_bgr: np.ndarray, params: HoughParams) -> tuple[float, flo
         minRadius=params.min_radius,
         maxRadius=params.max_radius,
     )
-    if circles is None or len(circles[0]) == 0:
-        return None
-    best = max(circles[0], key=lambda c: c[2])  # c = (x, y, r)
-    return float(best[0]), float(best[1]), float(best[2])
+    return [] if circles is None else [(float(x), float(y), float(r)) for x, y, r in circles[0]]
 
 
 def hough_crop(frame_bgr: np.ndarray, params: HoughParams) -> np.ndarray:
     """cv2.HoughCircles based crop."""
-    detection = hough_detect(frame_bgr, params)
+    return _crop_hough_detection(frame_bgr, hough_detect(frame_bgr, params))
+
+
+def _crop_hough_detection(frame_bgr: np.ndarray, detection: Circle | None, *, pad_edges: bool = False) -> np.ndarray:
     if detection is None:
         # Fall back to the middle 30% of the image.
         h, w = frame_bgr.shape[:2]
@@ -131,19 +148,24 @@ def hough_crop(frame_bgr: np.ndarray, params: HoughParams) -> np.ndarray:
     cx, cy, r = detection
     # 5% radial buffer.
     r_padded = int(r * 1.05)
-    return _clip_to_circle(frame_bgr, (int(cx), int(cy)), r_padded)
+    return _clip_to_circle(frame_bgr, (int(cx), int(cy)), r_padded, pad_edges=pad_edges)
 
 
 def overlay_detection(
     frame_bgr: np.ndarray,
-    detection: tuple[float, float, float] | None,
+    detection: Circle | None,
+    region: PixelCircle | None = None,
 ) -> np.ndarray:
-    """Return a copy of frame_bgr with the detected circle outlined in red.
+    """Draw the chosen region in cyan and the detected circle in red.
 
     Used by the Image Processing tab's "Test on current frame" button so the
     operator can see exactly what HoughCircles picked while tuning params.
     """
     out = frame_bgr.copy()
+    if region is not None:
+        x, y, radius = region
+        cv2.circle(out, (x, y), radius, (255, 255, 0), 3)
+        cv2.drawMarker(out, (x, y), (255, 255, 0), cv2.MARKER_CROSS, 16, 2)
     if detection is None:
         return out
     cx, cy, r = detection
@@ -287,18 +309,70 @@ def linescan_crop(frame_bgr: np.ndarray, params: LineScanParams) -> np.ndarray:
 
 
 def crop_headstamp(frame_bgr: np.ndarray, config: dict[str, Any]) -> np.ndarray:
-    """Crop the brass headstamp out of `frame_bgr`.
+    """Crop the brass headstamp with the configured detection mode."""
+    cropped, _ = crop_headstamp_with_detection(frame_bgr, config)
+    return cropped
 
-    Currently always uses the OpenCV HoughCircles strategy. The line-scan
-    strategy is intentionally dormant — the implementation in linescan_crop()
-    is preserved so it can be reinstated later without rewriting it. To bring
-    it back: re-add the strategy radio to ImageProcTab and restore the
-    dispatch below.
-    """
-    # strategy = (config.get("strategy") or "hough").lower()
-    # if strategy == "linescan":
-    #     return linescan_crop(frame_bgr, LineScanParams.from_dict(config.get("linescan", {})))
-    return hough_crop(frame_bgr, HoughParams.from_dict(config.get("hough", {})))
+
+def detection_strategy(config: dict[str, Any]) -> str:
+    """Resolve legacy line-scan and unrecognized names to Automatic."""
+    strategy = str(config.get("strategy", "hough")).lower()
+    return strategy if strategy in ("manual", "hybrid") else "hough"
+
+
+def region_from_pixels(circle: PixelCircle, width: int, height: int) -> dict[str, float]:
+    """Normalize the source-pixel centre and radius for storage."""
+    x, y, radius = circle
+    return {"x": x / width, "y": y / height, "radius": radius / min(width, height)}
+
+
+def region_to_pixels(config: dict[str, Any], width: int, height: int) -> PixelCircle:
+    """Resolve a stored region in source pixels at the current resolution."""
+    region = config.get("region")
+    if not isinstance(region, dict):
+        region = {}
+
+    def normalized(key: str) -> float:
+        try:
+            value = float(region.get(key, DEFAULT_DETECTION_REGION[key]))
+        except (TypeError, ValueError, OverflowError):
+            return DEFAULT_DETECTION_REGION[key]
+        return min(1.0, max(0.0, value)) if math.isfinite(value) else DEFAULT_DETECTION_REGION[key]
+
+    return (
+        min(width - 1, round(normalized("x") * width)),
+        min(height - 1, round(normalized("y") * height)),
+        max(1, round(normalized("radius") * min(width, height))),
+    )
+
+
+def _hybrid_detect(frame_bgr: np.ndarray, region: PixelCircle, params: HoughParams) -> Circle | None:
+    x, y, radius = region
+    height, width = frame_bgr.shape[:2]
+    left, top = max(0, x - radius), max(0, y - radius)
+    right, bottom = min(width, x + radius + 1), min(height, y + radius + 1)
+    candidates = _hough_candidates(frame_bgr[top:bottom, left:right], params)
+    enclosed = (
+        (cx + left, cy + top, r) for cx, cy, r in candidates if math.hypot(cx + left - x, cy + top - y) + r <= radius
+    )
+    return max(enclosed, key=itemgetter(2), default=None)
+
+
+def crop_headstamp_with_detection(frame_bgr: np.ndarray, config: dict[str, Any]) -> tuple[np.ndarray, Circle | None]:
+    """Return a crop and the actual Hough detection used to make it."""
+    strategy = detection_strategy(config)
+    if strategy == "hough":
+        detection = hough_detect(frame_bgr, HoughParams.from_dict(config.get("hough", {})))
+        return _crop_hough_detection(frame_bgr, detection), detection
+
+    height, width = frame_bgr.shape[:2]
+    region = region_to_pixels(config, width, height)
+    if strategy == "hybrid":
+        detection = _hybrid_detect(frame_bgr, region, HoughParams.from_dict(config.get("hough", {})))
+        if detection is not None:
+            return _crop_hough_detection(frame_bgr, detection, pad_edges=True), detection
+    x, y, radius = region
+    return _clip_to_circle(frame_bgr, (x, y), radius, pad_edges=True), None
 
 
 # ----- case presence -----------------------------------------------------------
@@ -314,8 +388,8 @@ def crop_headstamp(frame_bgr: np.ndarray, config: dict[str, Any]) -> np.ndarray:
 CASE_MIN_DISC_BRIGHTNESS = 40
 
 
-def disc_brightness(frame_bgr: np.ndarray, detection: tuple[float, float, float]) -> float:
-    """Mean gray level inside 80% of the detected circle's radius.
+def disc_brightness(frame_bgr: np.ndarray, detection: Circle) -> float:
+    """Mean gray level inside 80% of the circle's radius.
 
     The number the Image Processing tab shows for tuning `case_min_brightness`:
     capture the empty nest, read its brightness, set the floor above it; then
@@ -333,12 +407,19 @@ def disc_brightness(frame_bgr: np.ndarray, detection: tuple[float, float, float]
 def case_present(frame_bgr: np.ndarray, config: dict[str, Any]) -> bool:
     """Whether a case (not an empty, in-focus pocket) sits at the camera.
 
-    Two gates: a circle must be detected at all, and the disc must clear the
-    configured brightness floor. Used by the end-of-brass flush to decide when
-    the wheel has walked dry — deliberately not part of the normal capture
-    path, which stays permissive.
+    Automatic and Hybrid require a detection. Manual measures brightness
+    directly in the chosen region. All modes apply the configured brightness
+    floor during the end-of-brass flush.
     """
-    detection = hough_detect(frame_bgr, HoughParams.from_dict(config.get("hough", {})))
+    strategy = detection_strategy(config)
+    if strategy == "hough":
+        detection = hough_detect(frame_bgr, HoughParams.from_dict(config.get("hough", {})))
+    else:
+        height, width = frame_bgr.shape[:2]
+        region = region_to_pixels(config, width, height)
+        detection = region
+        if strategy == "hybrid":
+            detection = _hybrid_detect(frame_bgr, region, HoughParams.from_dict(config.get("hough", {})))
     if detection is None:
         return False
     floor = int(config.get("case_min_brightness", CASE_MIN_DISC_BRIGHTNESS))

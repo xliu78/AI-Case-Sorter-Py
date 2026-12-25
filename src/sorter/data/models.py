@@ -199,13 +199,15 @@ class SlotTemplate:
         )
 
 
+DEFAULT_DETECTION_REGION = {"x": 0.5, "y": 0.5, "radius": 0.45}
+
+
 @dataclass
 class ImageProcessingConfig:
     """Per-model image-processing settings.
 
-    Distinct from the app-level `image_proc` settings: the app-level ones tune
-    the default pipeline, this one overrides for a specific model when
-    `Model.enable_image_processing` is true.
+    The active model's detection strategy and region are mirrored into the
+    live app-level `image_proc` settings used for captures.
     """
 
     strategy: str = "hough"
@@ -226,6 +228,9 @@ class ImageProcessingConfig:
             "max_radius": 250,
         }
     )
+    # X and Y are fractions of the frame width and height. Radius is a
+    # fraction of the shorter side so the region stays circular.
+    region: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_DETECTION_REGION))
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> ImageProcessingConfig:
@@ -237,6 +242,7 @@ class ImageProcessingConfig:
             primer_radius=int(data.get("primer_radius", 135)),
             case_min_brightness=int(data.get("case_min_brightness", 40)),
             hough=dict(data.get("hough", cls().hough)),
+            region={**DEFAULT_DETECTION_REGION, **(data.get("region") or {})},
         )
 
     def to_dict(self) -> dict[str, Any]:

@@ -968,22 +968,40 @@ Tunes how a captured frame becomes the 480×480 headstamp image the
 classifier sees. **Capture** takes a frame and shows it beside the processed
 result, and every detection or primer change re-processes that same frame — so
 you tune against one case instead of re-feeding for every adjustment.
+The detection mode and **Capture** are above the previews, along with the
+**Region** controls in Manual and Hybrid. On smaller windows, scroll below the
+previews to reach Configuration, Primer mask, and Camera LED brightness.
 
 **These settings belong to the active model**, not to the app: case diameter
 and primer size are properties of the cartridge, so switching models brings
-its own values back. A model that has never been tuned inherits whatever is
-currently set, so nothing is lost when you activate one for the first time.
+its own detection mode and region back. Models saved before detection modes
+were added start in Automatic. In AI Config mode, you adjust the app settings.
 
+- **Detection mode** — choose **Automatic** (the default) when circle
+  detection reliably finds the case. Choose **Manual** when the case stays
+  in a fixed position and you want to place the crop yourself. Choose
+  **Hybrid** when the case moves a little between feeds. Give the region
+  enough room to contain the whole case at each position. Hybrid detects
+  circles inside the region and crops to the region itself if no circle
+  is found.
+- **Region** — in Manual or Hybrid, capture a frame and click the raw preview
+  to set the centre. Adjust **X**, **Y**, and **Radius** in one-source-pixel
+  steps. The cyan outline shows your region, and a red outline shows a
+  detected circle when one is found.
 - **Configuration** — the circle-detection parameters: accumulator scale,
   minimum separation between centres, edge strength, detection threshold,
   and the minimum and maximum case radius in pixels. Start with the two
-  radius values: they bracket the size of the case in the frame.
+  radius values: they bracket the size of the case in the frame. In Manual,
+  Configuration shows only the case brightness floor.
 - **Primer mask** — leave the primer alone, keep only the primer area, or
   hide it, plus the primer radius. Hiding the primer helps when primer
   markings confuse the classifier.
 - **Camera LED brightness** — the board's ring-light level. This one *is*
   global: it is a property of the machine, not of the model. The board is
   updated shortly after you stop moving the slider.
+
+Changing the crop may require you to retrain the model with images from the
+new crop.
 
 ### Theme
 
