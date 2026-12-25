@@ -247,8 +247,10 @@ sanctioned way for worker threads to update the UI.
   steps run through `sqlite_utils.Migrations` (`MIGRATIONS`), whose
   `_sqlite_migrations` tracking table is what decides run-once — `PRAGMA
   user_version` (`SCHEMA_VERSION = 8`) is stamped informationally, never
-  downgraded. A legacy DB has no tracking table, so every step runs on first
-  open whatever the stamp claims; **every step is therefore presence-guarded
+  downgraded. Startup logs and preserves a higher stamp, and integrity checks
+  and backup selection work independently of the stamp. A legacy DB has no
+  tracking table, so every step runs on first open whatever the stamp claims;
+  **every step is therefore presence-guarded
   and idempotent** (that same property repairs databases stamped current by a
   pre-ladder build but structurally incomplete). Step names are load-bearing:
   renaming one makes every install run it again.

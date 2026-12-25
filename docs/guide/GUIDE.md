@@ -853,9 +853,11 @@ where the device and resolution are committed by **Apply**.
 
 CaseSorter keeps the 10 newest settings database backups in the `backups`
 folder inside its data folder. It takes a backup at startup, before applying
-any database upgrade. Backups contain settings and assignments, including
-headstamps and sorting templates. Training images and trained model files
-are stored separately and are outside the scope of these backups.
+any database upgrade. Startup also backs up a healthy database when you
+switch to an older version of CaseSorter. Backups contain settings and
+assignments, including headstamps and sorting templates. Training images and
+trained model files are stored separately and are outside the scope of these
+backups.
 
 If the settings database is damaged, CaseSorter offers to restore the newest
 usable backup before opening the main window. Accepting restores settings

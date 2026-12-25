@@ -13,6 +13,8 @@ Every open lays down `SCHEMA_DDL` (idempotent, IF NOT EXISTS) and then applies
 run-once bookkeeping live there. That tracking table is **authoritative**;
 `PRAGMA user_version` is still stamped to `SCHEMA_VERSION` after a successful
 run, but only as an informational marker (and it is never downgraded).
+A higher stamp is logged when opening the database. Integrity checks and
+backup selection rely on SQLite's integrity results.
 
 Databases in the wild carry no tracking table — earlier builds versioned the
 schema by `user_version` alone, and the pre-ladder ones stamped it to current
@@ -59,10 +61,6 @@ class CorruptDatabaseError(Exception):
     """SQLite reported damage during an integrity check."""
 
 
-class NewerDatabaseError(Exception):
-    """The database was written by a newer version of the app."""
-
-
 def is_database_corrupt(error: Exception) -> bool:
     if isinstance(error, CorruptDatabaseError):
         return True
@@ -80,9 +78,6 @@ def _read_only_db(path: Path, *, standalone: bool = False) -> sqlite3.Connection
 
 
 def _check_integrity(conn: sqlite3.Connection) -> None:
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version > SCHEMA_VERSION:
-        raise NewerDatabaseError(f"Settings schema version {version} is newer than {SCHEMA_VERSION}")
     results = [row[0] for row in conn.execute("PRAGMA integrity_check")]
     if results != ["ok"]:
         raise CorruptDatabaseError("; ".join(results))
@@ -119,7 +114,7 @@ def newest_valid_backup() -> Path | None:
     for backup in backups:
         try:
             _check_snapshot(backup)
-        except (OSError, sqlite3.Error, CorruptDatabaseError, NewerDatabaseError):
+        except (OSError, sqlite3.Error, CorruptDatabaseError):
             log.warning("Skipping unusable settings backup %s", backup, exc_info=True)
         else:
             return backup
@@ -170,7 +165,7 @@ def backup_settings(path: Path) -> Path | None:
 
         for stale in _backup_files()[_BACKUP_LIMIT:]:
             stale.unlink(missing_ok=True)
-    except (OSError, sqlite3.Error, CorruptDatabaseError, NewerDatabaseError):
+    except (OSError, sqlite3.Error, CorruptDatabaseError):
         log.warning("Could not back up settings database %s", path, exc_info=True)
         return None
     return final
@@ -231,7 +226,7 @@ def _check_existing_database(path: Path, *, for_restore: bool = False) -> None:
         try:
             with contextlib.closing(_read_only_db(path, standalone=True)) as conn:
                 _check_integrity(conn)
-        except (CorruptDatabaseError, sqlite3.Error, NewerDatabaseError):
+        except (CorruptDatabaseError, sqlite3.Error):
             if not wal.exists():
                 raise
         else:
@@ -858,8 +853,11 @@ class Database:
             # Wrapping our own connection: recursive_triggers/execute_plugins
             # off so construction leaves the connection exactly as it was.
             MIGRATIONS.apply(sqlite_utils.Database(conn, recursive_triggers=False, execute_plugins=False))
-            if conn.execute("PRAGMA user_version").fetchone()[0] < SCHEMA_VERSION:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version < SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            elif version > SCHEMA_VERSION:
+                log.info("Keeping settings database user_version %d (this build uses %d)", version, SCHEMA_VERSION)
 
     def _migrate_from_json(self, json_path: Path) -> None:
         """One-shot import. Reads `config.json`, writes rows, renames to `.bak`."""

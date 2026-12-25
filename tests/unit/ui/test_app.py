@@ -110,14 +110,21 @@ def test_startup_without_restore_preserves_damaged_db(settings_startup, monkeypa
     assert {file: file.read_bytes() for file in paths.app_data_dir().rglob("*") if file.is_file()} == before
 
 
-def test_integrity_check_detects_corruption_behind_valid_header(settings_startup, monkeypatch) -> None:
+@pytest.mark.parametrize("newer", [False, True])
+def test_integrity_check_detects_corruption_behind_valid_header(settings_startup, monkeypatch, newer) -> None:
+    from sorter.data.db import SCHEMA_VERSION, backup_settings
     from sorter.ui import app
 
     main, path, opened, errors = settings_startup
     (backup,) = _settings_backups(path, 1)
-    with closing(sqlite3.connect(path)) as conn:
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        if newer:
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
         page_size = conn.execute("PRAGMA page_size").fetchone()[0]
         root = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name = 'settings'").fetchone()[0]
+    if newer:
+        backup = backup_settings(path)
+        assert backup is not None
     with path.open("r+b") as stream:
         stream.seek((root - 1) * page_size)
         stream.write(b"\x00")  # Invalid B-tree page type.
@@ -155,24 +162,48 @@ def test_concurrent_recovery_cannot_replace_database(settings_startup, monkeypat
         lock.unlock()
 
 
-@pytest.mark.parametrize("unavailable", ["locked", "newer"])
-def test_startup_does_not_restore_unavailable_database(settings_startup, monkeypatch, unavailable) -> None:
-    from sorter.data.db import SCHEMA_VERSION
+def test_startup_does_not_restore_locked_database(settings_startup, monkeypatch) -> None:
     from sorter.ui import app
 
     main, path, opened, errors = settings_startup
     _settings_backups(path, 1)
     monkeypatch.setattr(app, "prompt_database_restore", lambda _: pytest.fail("Unexpected restore prompt"))
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
-        if unavailable == "locked":
-            conn.execute("PRAGMA journal_mode = DELETE")
-            conn.execute("BEGIN EXCLUSIVE")
-        else:
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+        conn.execute("PRAGMA journal_mode = DELETE")
+        conn.execute("BEGIN EXCLUSIVE")
         assert main([]) == 1
     assert not opened
     assert len(errors) == 1
     assert not list(path.parent.glob("*.corrupt"))
+
+
+def test_startup_opens_and_backs_up_healthy_newer_database(settings_startup, monkeypatch, caplog) -> None:
+    from sorter import paths
+    from sorter.data.db import SCHEMA_VERSION
+    from sorter.ui import app
+
+    main, path, opened, errors = settings_startup
+    existing = _settings_backups(path, 1)
+    version = SCHEMA_VERSION + 1
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute(f"PRAGMA user_version = {version}")
+        settings = conn.execute("SELECT key, value FROM settings ORDER BY key").fetchall()
+    monkeypatch.setattr(app, "prompt_database_restore", lambda _: pytest.fail("Unexpected restore prompt"))
+
+    with caplog.at_level("INFO", logger="sorter.data.db"):
+        assert main([]) == 0
+
+    assert [row[0] for row in opened] == ["0"]
+    assert not errors
+    (backup,) = set(paths.backups_dir().iterdir()) - set(existing)
+    for file in (path, backup):
+        with closing(sqlite3.connect(file)) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (version,)
+            assert conn.execute("SELECT key, value FROM settings ORDER BY key").fetchall() == settings
+    assert (
+        caplog.messages.count(f"Keeping settings database user_version {version} (this build uses {SCHEMA_VERSION})")
+        == 1
+    )
 
 
 def test_failed_snapshot_runs_off_main_thread_and_startup_continues(settings_startup, monkeypatch, caplog) -> None:

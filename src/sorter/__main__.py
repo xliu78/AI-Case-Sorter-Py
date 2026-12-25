@@ -35,7 +35,6 @@ def main(argv: list[str] | None = None) -> int:
     from sorter.data.db import (
         CorruptDatabaseError,
         Database,
-        NewerDatabaseError,
         is_database_corrupt,
         newest_valid_backup,
         restore_settings,
@@ -137,10 +136,6 @@ def main(argv: list[str] | None = None) -> int:
                     lock.unlock()
 
             config = run_startup_task(recover)
-    except NewerDatabaseError as error:
-        log.warning("%s", error)
-        show_database_startup_error("These settings were saved by a newer version of CaseSorter.")
-        return 1
     except (OSError, sqlite3.Error, CorruptDatabaseError):
         log.exception("Could not open or recover the settings database")
         show_database_startup_error("CaseSorter could not open the settings database. See the log for details.")
