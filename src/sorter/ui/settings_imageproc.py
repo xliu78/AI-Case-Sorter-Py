@@ -62,6 +62,7 @@ PRIMER_MODES: tuple[tuple[str, str], ...] = (
 DETECTION_MODES = (("Automatic", "hough"), ("Manual", "manual"), ("Hybrid", "hybrid"))
 LED_DEBOUNCE_MS = 500
 LED_RECAPTURE_DELAY_MS = 200
+MIN_PREVIEW_HEIGHT = 320
 
 # A model row still holding these has never had the page's settings written to
 # it, so it inherits whatever the global currently holds instead of resetting it.
@@ -163,11 +164,10 @@ class ImageProcSection(QWidget):
         column.addLayout(self._build_detection_row())
         self.region_group = self._build_region_group()
         column.addWidget(self.region_group)
+        column.addLayout(self._build_preview_row(), 1)
         column.addWidget(self._build_hough_group())
         column.addWidget(self._build_primer_group())
         column.addWidget(self._build_led_group())
-        column.addLayout(self._build_actions_row())
-        column.addLayout(self._build_preview_row(), 1)
 
         self._led_timer = QTimer(self)
         self._led_timer.setSingleShot(True)
@@ -256,7 +256,25 @@ class ImageProcSection(QWidget):
 
     def showEvent(self, event: Any) -> None:
         super().showEvent(event)
+        self.raw_preview_label.setMinimumHeight(MIN_PREVIEW_HEIGHT)
+        self.processed_preview_label.setMinimumHeight(MIN_PREVIEW_HEIGHT)
         self.sync_from_active_model()
+
+    def hideEvent(self, event: Any) -> None:
+        # QStackedWidget includes hidden pages in its minimum size. Release
+        # this page's extra height so it doesn't enlarge the other activities.
+        self.raw_preview_label.setMinimumHeight(1)
+        self.processed_preview_label.setMinimumHeight(1)
+        # Qt defers the hidden layout's size update. Refresh the size hints
+        # now so the enclosing stack can release the height immediately.
+        column = self.layout()
+        assert column is not None
+        column.activate()
+        parent = self.parentWidget()
+        if parent is not None and (layout := parent.layout()) is not None:
+            layout.invalidate()
+            parent.updateGeometry()
+        super().hideEvent(event)
 
     # ----- detection mode and region ---------------------------------------
 
@@ -267,7 +285,11 @@ class ImageProcSection(QWidget):
             self.strategy_combo.addItem(label, value)
         row.addWidget(QLabel("Detection mode", self))
         row.addWidget(self.strategy_combo)
-        row.addStretch()
+        self.capture_button = QPushButton("Capture", self)
+        self.capture_button.setObjectName("action")
+        self.capture_button.clicked.connect(self.capture)
+        row.addWidget(self.capture_button)
+        row.addStretch(1)
         self.strategy_combo.currentIndexChanged.connect(self._on_strategy_changed)
         return row
 
@@ -300,7 +322,7 @@ class ImageProcSection(QWidget):
             Qt.CursorShape.CrossCursor if has_region and self._raw_frame is not None else Qt.CursorShape.ArrowCursor
         )
         for widget in self._hough_controls:
-            widget.setEnabled(strategy != "manual")
+            widget.setVisible(strategy != "manual")
         if self._raw_frame is None:
             return
         height, width = self._raw_frame.shape[:2]
@@ -509,16 +531,7 @@ class ImageProcSection(QWidget):
         except Exception as exc:
             self._win.set_status(f"LED send failed: {exc}", level=ERROR)
 
-    # ----- actions + preview -----------------------------------------------
-
-    def _build_actions_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        self.capture_button = QPushButton("Capture", self)
-        self.capture_button.setObjectName("action")
-        self.capture_button.clicked.connect(self.capture)
-        row.addWidget(self.capture_button)
-        row.addStretch(1)
-        return row
+    # ----- preview ----------------------------------------------------------
 
     def _build_preview_row(self) -> QHBoxLayout:
         row = QHBoxLayout()

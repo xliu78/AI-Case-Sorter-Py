@@ -324,8 +324,45 @@ def test_reprocess_is_a_noop_before_any_capture(window, monkeypatch) -> None:
     assert section.raw_preview_label.text() == "No frame"
 
 
+def test_detection_layout_keeps_previews_tall_and_hides_manual_hough_controls(window, qapp) -> None:
+    from PySide6.QtCore import Qt
+
+    # Exercise the compact viewport below the shell's 660 px minimum.
+    window.setMinimumHeight(640)
+    window.resize(960, 640)
+    window.show()
+    before_settings = window.pages.minimumSizeHint().height()
+    # Select the section before opening Settings so Camera doesn't show first.
+    window.settings_list.setCurrentItem(
+        window.settings_list.findItems("Image Processing", Qt.MatchFlag.MatchExactly)[0]
+    )
+    window.go_to_activity("Settings")
+    section = window.settings_pages.currentWidget()
+    assert isinstance(section, settings_imageproc.ImageProcSection)
+
+    # Start in Automatic, then verify both transitions out of Manual.
+    for strategy in ("hough", "manual", "hybrid", "manual", "hough"):
+        section.strategy_combo.setCurrentIndex(section.strategy_combo.findData(strategy))
+        qapp.processEvents()
+        for preview in (section.raw_preview_label, section.processed_preview_label):
+            assert preview.height() >= 320
+            assert section.capture_button.geometry().bottom() < preview.geometry().top()
+            if strategy != "hough":
+                assert section.region_group.isVisible()
+                assert section.region_group.geometry().bottom() < preview.geometry().top()
+            else:
+                assert section.region_group.isHidden()
+        assert all(widget.isVisible() == (strategy != "manual") for widget in section._hough_controls)
+        assert section.case_floor_spin.isVisible()
+
+    window.go_to_activity("Sort")
+    qapp.processEvents()
+    assert window.pages.minimumSizeHint().height() == before_settings
+
+
 def test_region_click_mapping_and_source_pixel_nudges(window, config) -> None:
     from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtGui import QPixmap
     from PySide6.QtTest import QTest
 
     section = settings_imageproc.build_imageproc_section(window)
@@ -334,7 +371,7 @@ def test_region_click_mapping_and_source_pixel_nudges(window, config) -> None:
     section.strategy_combo.setCurrentIndex(section.strategy_combo.findData("manual"))
     assert section.region_group.isVisible()
     assert not section.region_group.isEnabled()
-    assert not section.min_dist_spin.isEnabled()
+    assert section.min_dist_spin.isHidden()
     assert section.case_floor_spin.isEnabled()
     section.primer_mode_combo.setCurrentIndex(section.primer_mode_combo.findData("none"))
 
@@ -362,23 +399,22 @@ def test_region_click_mapping_and_source_pixel_nudges(window, config) -> None:
     assert cfg["region"] == image_proc.region_from_pixels((163, 161, 217), 640, 480)
     preview = section.processed_preview_label.pixmap()
     assert preview.toImage() != actual
-    expected = window.frame_to_image(image_proc.crop_headstamp(frame, cfg))
-    expected = expected.scaled(
+    expected = QPixmap.fromImage(window.frame_to_image(image_proc.crop_headstamp(frame, cfg))).scaled(
         preview.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
     )
-    assert preview.toImage().convertToFormat(expected.format()) == expected
+    assert preview.toImage() == expected.toImage()
 
-    label.setFixedSize(400, 120)  # 160x120 image, with 120 px left/right borders.
-    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(119, 30))
+    label.setFixedSize(640, 360)  # 480x360 image, with 80 px left/right borders.
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(79, 90))
     assert spins["x"].value() == 163
-    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(170, 30))
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(230, 90))
     assert (spins["x"].value(), spins["y"].value()) == (200, 120)
 
     section.strategy_combo.setCurrentIndex(section.strategy_combo.findData("hybrid"))
-    assert section.min_dist_spin.isEnabled()
+    assert section.min_dist_spin.isVisible()
     section.strategy_combo.setCurrentIndex(section.strategy_combo.findData("hough"))
     assert section.region_group.isHidden()
-    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(165, 25))
+    QTest.mouseClick(label, Qt.MouseButton.LeftButton, pos=QPoint(225, 75))
     assert (spins["x"].value(), spins["y"].value()) == (200, 120)
     section.close()
 
