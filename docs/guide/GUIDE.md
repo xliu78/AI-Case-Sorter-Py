@@ -361,8 +361,9 @@ Above the grid: **Assign by headstamp…** opens the
 without touching your assignments. The Catch-All card has no reset of its
 own; **Reset catch-all** on the [Catch-All panel](#catch-all-panel) zeroes
 that card and the panel, and leaves the other cards and **Sorted this run**
-alone. The [template](#sorting-templates) picker names the layout the cards
-are showing.
+alone. **Clear slots** takes every headstamp out of every slot — see
+[Clearing every slot](#clearing-every-slot). The
+[template](#sorting-templates) picker names the layout the cards are showing.
 
 ### Editing an assignment
 
@@ -421,6 +422,23 @@ headstamp's name finds the group it belongs to. In
 typing a slot number adds that slot to the row or takes it off again, and
 **0**, **Delete** or **Backspace** clears them all. Every change lands in the
 active [sorting template](#sorting-templates), just as a card edit does.
+
+### Clearing every slot
+
+**Clear slots**, next to **Reset counts**, unassigns every headstamp from
+every slot, parent groups included, so everything drops in the Catch-All
+until you assign it again. Use it to start a layout from scratch.
+
+It asks first, and **Cancel** is the default. The active
+[sorting template](#sorting-templates) always follows the live layout, so
+clearing empties that template too; the question names it. To keep the
+layout, cancel, click **+** next to the template picker to create a copy of
+it, and clear the copy instead.
+
+Your other templates are kept, and so are the headstamps and the counts.
+Only the current mode is cleared: in [package mode](#package-mode) the
+standard layout stays as it was, and the other way round. The button is
+unavailable during a run or a manual feed.
 
 ### Sorting templates
 
