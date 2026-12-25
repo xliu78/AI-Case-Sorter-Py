@@ -7,7 +7,7 @@ the primer mask, and — only when there is a checkpoint *and* torch is present
 cropped frame through ``training.dataset.save_training_image``, which owns the
 WinForms-compatible filename convention.
 
-Three rules, each easy to get wrong:
+Four rules, each easy to get wrong:
 
 * **Torch is offered here, never demanded** (CLAUDE.md §5). Capturing and
   labelling images is exactly the workflow that doesn't need it — it's how a
@@ -21,6 +21,11 @@ Three rules, each easy to get wrong:
 * **The counts column is the source of truth for what's on disk**, and any
   label found there that isn't a registered headstamp is back-filled into the
   model, so the field, the Sort grid and the Headstamps editor converge.
+* **Undo deletes only what this session's saves wrote.** The history holds
+  the exact paths ``save_current`` got back, lives in memory, and is dropped
+  when the active model changes (``_sync_undo_model``). It never touches the
+  board: the case itself is long gone. It waits out a training run, which
+  opens the images as it goes and would fail on a missing one.
 
 Layout is Qt-idiomatic, and split by workflow: a Capture column that reads
 top-to-bottom as the loop itself (image → Feed → label+Save → readouts), the
@@ -45,6 +50,7 @@ import inspect
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -70,6 +76,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import paths
+from ..data import image_store
 from ..data.models import CHECKPOINT_ORIGIN_LOCAL, CheckpointEnv, Model, is_openai_model, is_trainable, model_mode_label
 from ..data.repository import HeadstampRepo, ModelRepo, SettingsRepo
 from ..hardware import image_proc
@@ -81,11 +88,14 @@ from .dialog_training_progress import TrainingProgressDialog
 
 CROP_SIZE = 320
 AUTO_FEED_DELAY_MS = 50
+TRAINER_EXIT_POLL_MS = 200
 NO_VALUE = "—"
 NO_CROP_TEXT = "Click Feed to capture a case."
 AI_MODE_TEXT = "AI Config mode — activate a local model on the Models page to train."
 NO_HEADSTAMPS_TEXT = "No headstamps yet — type a label and save one."
 NO_BROKER_TOOLTIP = "Connect to the board first"
+UNDO_TOOLTIP = "Delete the image you saved last. Click again to step further back."
+UNDO_TRAINING_TEXT = "Undo is unavailable while training runs: the trainer is reading these images."
 CAPTURED_TEXT = "Captured. Pick a label, or click one in the counts list."
 PREDICTED_TEXT = "Predicted label loaded — Save to keep it, or pick another."
 NO_TORCH_TEXT = "Captured. PyTorch isn't installed, so nothing was predicted."
@@ -115,6 +125,14 @@ UNAVAILABLE_TEXT_OPENAI = (
 MODELS_JUMP_TEXT = "Open the Models page"
 
 
+@dataclass(frozen=True)
+class UndoEntry:
+    """One save action: every file it wrote, and the label it filed them under."""
+
+    label: str
+    paths: frozenset[Path]
+
+
 class TrainPage(QWidget):
     """The capture loop, the counts list, and the training launcher."""
 
@@ -134,6 +152,9 @@ class TrainPage(QWidget):
         self._pending_output: tuple[int, str] | None = None
         self._feed_in_flight = False
         self._lock = threading.Lock()
+        # Oldest first; every entry belongs to `_undo_model_id`.
+        self._undo_history: list[UndoEntry] = []
+        self._undo_model_id: int | None = None
         # The torch offer is made at most once per session — see `_offer_torch`.
         self._torch_prompt_shown = False
         # Test seam: the trainer script the manager spawns (None = the real one).
@@ -175,7 +196,7 @@ class TrainPage(QWidget):
         # A run ending re-enables the Train button even if the console is left
         # open; the manager posts these from its wait thread.
         for topic in ("training/done", "training/failed", "training/cancelled"):
-            self.bus.subscribe(topic, lambda _payload: self._update_buttons(self.active_model()))
+            self.bus.subscribe(topic, lambda _payload: self._on_training_ended())
 
         self.refresh()
 
@@ -231,6 +252,9 @@ class TrainPage(QWidget):
         self.save_button = QPushButton("Save image", box)
         self.save_button.clicked.connect(self.save_clicked)
         label_row.addWidget(self.save_button)
+        self.undo_button = QPushButton("Undo", box)
+        self.undo_button.clicked.connect(self.undo_last_save)
+        label_row.addWidget(self.undo_button)
         column.addLayout(label_row)
 
         # Per-feed readouts: image processing covers feed +
@@ -365,6 +389,7 @@ class TrainPage(QWidget):
         community import, so nothing about this is cached.
         """
         model = self.active_model()
+        self._sync_undo_model(model)
         self._apply_availability(model)
         if model is None:
             self.active_label.setText(AI_MODE_TEXT)
@@ -444,6 +469,11 @@ class TrainPage(QWidget):
         self.feed_button.setEnabled(has_model and connected)
         self.feed_button.setToolTip("" if connected else NO_BROKER_TOOLTIP)
         self.save_button.setEnabled(has_model and self._last_cropped is not None)
+        # The process, not the console: Undo comes back when the trainer is done
+        # with the files, even if its window is left open.
+        training = self.training_manager.is_running
+        self.undo_button.setEnabled(bool(self._undo_history) and not training)
+        self.undo_button.setToolTip(UNDO_TRAINING_TEXT if training else UNDO_TOOLTIP)
         self.label_combo.setEnabled(has_model)
         self.sort_check.setEnabled(has_model)
         self.settings_button.setEnabled(trainable)
@@ -457,6 +487,16 @@ class TrainPage(QWidget):
     def refresh_connection(self) -> None:
         """Re-evaluate the board-dependent controls. Cheap — no disk, no refill."""
         self._update_buttons(self.active_model())
+
+    def _on_training_ended(self) -> None:
+        """Re-evaluate the buttons now, and again once the trainer has exited.
+
+        A successful run's ``training/done`` is its own stdout marker, printed
+        before the process exits, and no event follows the exit itself.
+        """
+        self._update_buttons(self.active_model())
+        if self.training_manager.is_running:
+            QTimer.singleShot(TRAINER_EXIT_POLL_MS, self, self._on_training_ended)
 
     def _on_sort_while_training_toggled(self, enabled: bool) -> None:
         self.config.set_sort_while_training(bool(enabled))
@@ -681,6 +721,8 @@ class TrainPage(QWidget):
         except Exception as exc:
             self._win.notify("Save failed", str(exc))
             return None
+        self._sync_undo_model(model)
+        self._undo_history.append(UndoEntry(label, frozenset({dest})))
         # A brand-new label becomes a model headstamp, so the field, the counts
         # and the Sort grid stay in step with what is on disk.
         self.config.add_headstamp(label)
@@ -696,6 +738,50 @@ class TrainPage(QWidget):
             # THIS label's slot even though the field has moved on.
             QTimer.singleShot(AUTO_FEED_DELAY_MS, self, lambda: self.feed(sort_label=label))
         return dest
+
+    # ----- undo ---------------------------------------------------------------
+
+    def _sync_undo_model(self, model: Model | None) -> None:
+        """Drop the undo history when the active model is no longer its owner.
+
+        Asked on every save and undo as well as on ``refresh``: activation
+        writes the setting first and posts ``mode/changed`` for a later drain,
+        and a click can land in between.
+        """
+        model_id = model.id if model is not None else None
+        if model_id != self._undo_model_id:
+            self._undo_history.clear()
+            self._undo_model_id = model_id
+
+    def undo_last_save(self) -> None:
+        """Delete the files the most recent save wrote. Never feeds or sorts."""
+        model = self.active_model()
+        self._sync_undo_model(model)
+        if not self._undo_history:
+            self._update_buttons(model)
+            return
+        if self.training_manager.is_running:
+            self.status_label.setText(UNDO_TRAINING_TEXT)
+            self._update_buttons(model)
+            return
+        entry = self._undo_history.pop()
+        existed = any(path.exists() for path in entry.paths)
+        failed = frozenset(path for path in entry.paths if not image_store.delete(path))
+        if failed:
+            # Back on top, minus whatever did go, so the next click retries it.
+            self._undo_history.append(UndoEntry(entry.label, failed))
+            message = f"Couldn't undo {entry.label}: the image could not be deleted."
+        elif existed:
+            message = f"Undid the save as {entry.label}."
+        else:
+            message = f"Nothing to delete for {entry.label}: that image was already gone."
+        self.refresh()
+        self.status_label.setText(message)
+        # The page's own line is overwritten by the next feed; this one is kept.
+        self.bus.post("status/error" if failed else "status", message)
+        if failed:
+            names = "\n".join(sorted(path.name for path in failed))
+            self._win.notify("Undo failed", f"Could not delete:\n\n{names}\n\nClick Undo to try again.")
 
     # ----- training -----------------------------------------------------------
 
