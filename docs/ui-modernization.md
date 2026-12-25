@@ -654,7 +654,8 @@ candidate work item; per-item agent tasks in a future increment.
   is folder-based; no confusion view exists. (pp. 27–28)
 - [ ] **Train screen: Feed Batch** — auto-feed a hopper of same-headstamp
   brass with a speed slider. (p. 25)
-- [ ] **Train screen: UNDO** last added image set. (p. 26)
+- [x] **Train screen: UNDO.** Steps back through the images saved this session,
+  newest first; unavailable while a training run is reading them. (p. 26)
 - [ ] **Train screen: Button Mode automation** chains ([Add]→Feed,
   [Save]→Add→Feed, …). (p. 26)
 - [ ] **Evaluator: "Improve Training for Anomalies"** (adds rotations for
@@ -676,15 +677,16 @@ candidate work item; per-item agent tasks in a future increment.
 - [ ] **Advanced Settings free-form key/value grid** for custom firmware
   parameters (the port has the fixed 14-field list; custom keys can't be
   sent). (p. 10)
-- [ ] **Run screen: Clear Slots** one-click unbind-all (templates partially
-  cover; no explicit clear).
+- [x] **Run screen: Clear Slots.** One click, after a confirmation, unassigns
+  every slot in the current run mode and empties the active template. Counts
+  and other templates are kept.
 - [ ] **Per-headstamp counters inside each slot** (the port counts per slot
   total only). (p. 29 #2)
 - [ ] **Package-mode alarm parity**: guide beeps 3× and pauses before moving
   to the next slot; port beeps once. (p. 31)
-- [ ] **Config-DB automatic backups** (last 10 retained; corrupted-DB restore
-  prompt). SQLite+WAL is more robust than the JSON store this guarded, but
-  an automatic backup/restore story is still absent. (p. 6)
+- [x] **Config-DB automatic backups.** One snapshot at each startup, before any
+  migration, rather than on every save; the last 10 are retained. A corrupted
+  database prompts to restore the newest usable one. (p. 6)
 - [ ] **Serial logging to file** as a launch setting (the Qt monitor's Save…
   covers manual export; continuous logging doesn't exist).
 

@@ -281,9 +281,6 @@ STORE_IMAGES_WARNING_TEXT = (
     "folder. This can use significant disk space over time."
 )
 
-# Community model settings (issue #29, A24/A25). The fetch fires on entering
-# Sort with a community model active and is fail-open throughout: anything that
-# goes wrong leaves the local floor, the local opt-in and no prompts.
 CLEAR_SLOTS_TITLE = "Clear slots"
 CLEAR_SLOTS_TOOLTIP = "Unassign every headstamp from every slot. Counts are kept."
 CLEAR_SLOTS_BUSY_TEXT = "Wait until sorting has stopped before clearing the slots."
@@ -292,6 +289,10 @@ CLEAR_SLOTS_TEXT = (
     "This also empties the active sorting template, “{template}”. "
     "Other templates and the counts are kept."
 )
+
+# Community model settings (issue #29, A24/A25). The fetch fires on entering
+# Sort with a community model active and is fail-open throughout: anything that
+# goes wrong leaves the local floor, the local opt-in and no prompts.
 MODEL_UPDATE_BUTTON = "Model update: v{version}"
 NOTES_BUTTON = "Moderator notes ({count})"
 FEEDBACK_BLOCKED_STATUS = "Feedback paused by the model's moderator."
