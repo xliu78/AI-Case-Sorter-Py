@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from sorter import paths
 from sorter.data import db as db_module
 from sorter.data.db import DEFAULT_CARTRIDGE_NAME, DEFAULT_MODEL_MODE, SCHEMA_VERSION, Database
 from sorter.data.repository import (
@@ -38,6 +40,129 @@ MIGRATION_NAMES = [
 # The steps that widen `models` through the same idempotent helper.
 MODEL_COLUMN_MIGRATIONS = ("0005_models_columns", "0006_models_checkpoint_env", "0008_models_checkpoint_origin")
 MIGRATION_SET = "casesorter"
+
+
+def test_settings_snapshot_includes_committed_wal_rows(tmp_path: Path) -> None:
+    db = Database(tmp_path / "live.db")
+    try:
+        db.ensure_initialized(backup_session=True)
+        db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        db.conn.execute("INSERT INTO settings VALUES ('test', 'from WAL')")
+        with closing(sqlite3.connect(f"{db.path.as_uri()}?immutable=1", uri=True)) as main_only:
+            assert main_only.execute("SELECT value FROM settings WHERE key = 'test'").fetchone() is None
+        # A settings write does not take a snapshot.
+        assert len(list(paths.backups_dir().iterdir())) == 1
+        backup = db_module.backup_settings(db.path)
+        assert backup is not None
+        with closing(sqlite3.connect(f"{backup.as_uri()}?immutable=1", uri=True)) as copied:
+            assert copied.execute("SELECT value FROM settings WHERE key = 'test'").fetchone() == ("from WAL",)
+            assert copied.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert set(path.suffix for path in paths.backups_dir().iterdir()) == {".db"}
+    finally:
+        db.close()
+
+
+def test_snapshot_retention_and_permissions(tmp_path: Path) -> None:
+    db = Database(tmp_path / "live.db")
+    db.ensure_initialized()
+    db.close()
+    directory = paths.backups_dir()
+    directory.mkdir(mode=0o755)
+    unrelated = [
+        directory / "personal.db",
+        directory / "settings-00000000000000000000-extra-long.db",
+        directory / "settings-00000000000000000000-abcdefgh.db.tmp",
+    ]
+    for path in unrelated:
+        path.write_bytes(b"keep")
+    snapshots = []
+    for _ in range(11):
+        snapshot = db_module.backup_settings(db.path)
+        assert snapshot is not None
+        snapshots.append(snapshot)
+    assert len(set(snapshots)) == 11
+    assert sorted(directory.iterdir()) == sorted([*unrelated, *snapshots[1:]])
+    assert all(path.read_bytes() == b"keep" for path in unrelated)
+    if os.name == "posix":
+        assert directory.stat().st_mode & 0o777 == 0o700
+        newest = db_module.newest_valid_backup()
+        assert newest is not None
+        assert newest.stat().st_mode & 0o777 == 0o600
+
+
+def test_session_snapshot_precedes_schema_changes(tmp_path: Path) -> None:
+    path = tmp_path / "legacy.db"
+    # The migration tracking table is authoritative even when the stamp is current.
+    write_db_at_version(path, 1)
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    db = Database(path)
+    try:
+        db.ensure_initialized(backup_session=True)
+        assert "parent_id" in columns(db.conn, "headstamps")
+        backup = db_module.newest_valid_backup()
+        assert backup is not None
+        with closing(sqlite3.connect(backup)) as conn:
+            assert "parent_id" not in columns(conn, "headstamps")
+            assert conn.execute("SELECT name FROM sqlite_schema WHERE name = 'headstamp_parents'").fetchone() is None
+            assert conn.execute("SELECT name, slot FROM headstamps ORDER BY id").fetchall() == [("WIN", 3), ("FC", 5)]
+    finally:
+        db.close()
+
+
+def test_restore_quarantines_committed_wal(tmp_path: Path) -> None:
+    path = tmp_path / "live.db"
+    db = Database(path)
+    db.ensure_initialized(backup_session=True)
+    backup = db_module.newest_valid_backup()
+    assert backup is not None
+    db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    db.conn.execute("INSERT INTO settings VALUES ('test', 'stale WAL')")
+    wal = path.with_name(path.name + "-wal")
+    shm = path.with_name(path.name + "-shm")
+    wal_bytes, shm_bytes = wal.read_bytes(), shm.read_bytes()
+    db.close()
+
+    # Crash residue: journal files still have committed settings from before
+    # the live DB was damaged.
+    damaged = b"damaged main database"
+    path.write_bytes(damaged)
+    wal.write_bytes(wal_bytes)
+    shm.write_bytes(shm_bytes)
+    archive = db_module.restore_settings(path, backup)
+
+    assert archive.read_bytes() == damaged
+    assert archive.with_name(archive.name + "-wal").read_bytes() == wal_bytes
+    assert archive.with_name(archive.name + "-shm").read_bytes() == shm_bytes
+    assert not wal.exists()
+    assert not shm.exists()
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT value FROM settings WHERE key = 'test'").fetchone() is None
+
+
+def test_failed_atomic_restore_preserves_original(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "live.db"
+    db = Database(path)
+    db.ensure_initialized(backup_session=True)
+    db.close()
+    backup = db_module.newest_valid_backup()
+    assert backup is not None
+    path.write_bytes(b"damaged")
+    wal = path.with_name(path.name + "-wal")
+    wal.write_bytes(b"old WAL")
+    original_replace = Path.replace
+
+    def fail_install(source: Path, target: Path) -> Path:
+        if target == path:
+            raise PermissionError("simulated install failure")
+        return original_replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", fail_install)
+    with pytest.raises(PermissionError, match="simulated install failure"):
+        db_module.restore_settings(path, backup)
+    assert path.read_bytes() == b"damaged"
+    assert wal.read_bytes() == b"old WAL"
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_fresh_db_seeds_default_cartridge_and_model(tmp_path: Path) -> None:

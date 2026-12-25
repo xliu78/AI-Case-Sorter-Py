@@ -60,7 +60,10 @@ Two ways to classify:
 
 **Entry point:** `src/sorter/__main__.py` → initializes paths, opens the
 SQLite DB (migrating from a legacy `data/config.json` if present), loads
-`Config`, and launches `sorter.ui.app.run_app`. Launched as
+`Config`, and launches `sorter.ui.app.run_app`. SQLite integrity checks,
+backups, migrations and restore run on a worker while Qt processes events.
+The recovery prompt precedes the main window and uses the same QApplication.
+Launched as
 `python -m sorter` with `PYTHONPATH=src`, which `bootstrap.py` sets on the
 child process — the package is deliberately **never installed** into the venv
 (`uv sync --no-install-project`), so the environment is what makes `-m`
@@ -251,6 +254,12 @@ sanctioned way for worker threads to update the UI.
   renaming one makes every install run it again.
   `ensure_initialized()` creates the DB, runs a one-shot import from legacy
   `data/config.json` (renaming it `.bak`), or seeds a default cartridge+model.
+  Session initialization checks integrity and takes a SQLite snapshot before
+  DDL or migrations. A fresh database gets its first snapshot after seeding
+  or importing. `backups/` retains the 10 newest completed snapshots.
+  Recovery validates candidates newest-first, then puts the selected file
+  in place atomically and keeps the damaged DB and its journals in `config/`.
+  The entry point uses a Qt lock file to serialize accepted restores.
   Tables: `cartridges`, `models`, `headstamp_parents`, `headstamps`,
   `slot_templates`, `settings`, `sort_runs`, `sort_run_counts`. `0007_sort_runs`
   replays `SORT_RUNS_DDL` (IF NOT EXISTS, the same pattern as
@@ -414,7 +423,8 @@ sanctioned way for worker threads to update the UI.
   the per-session `logs/<prefix><stamp>.log` files; the training and serial
   logs share them.
   **Permissions (POSIX):** `ensure_directories` makes `config/` and `logs/`
-  0700 on every launch (`make_private_dir`; `logging_setup` uses it too), and a
+  0700 on every launch. The snapshot writer creates and tightens `backups/`
+  with the same `make_private_dir` helper, and a
   data root it *creates* is 0700; an existing data root is left as found — it
   may be a folder the user chose to share. `restrict_permissions` is
   best-effort (a FAT stick or a foreign-owned path costs the tightening, never
@@ -1273,6 +1283,7 @@ and must never be committed.
 ├── config/
 │   ├── casesorter.db      # SQLite (all settings, models, headstamps)
 │   └── msal_cache.bin     # MSAL token cache (0600 on POSIX; config/ itself is 0700)
+├── backups/               # latest 10 settings database snapshots (0700 on POSIX)
 ├── models/
 │   └── <model_id>/
 │       ├── images/          # raw training images   {label}__{ticks}.jpg

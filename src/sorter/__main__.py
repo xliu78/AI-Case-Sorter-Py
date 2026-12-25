@@ -1,7 +1,8 @@
 """Entry point — initialize SQLite, load config, launch the main window.
 
-Reached through the root ``main.py``, which puts ``src/`` on ``sys.path``
-first; this module does no path setup of its own.
+Launched as ``python -m sorter`` with ``PYTHONPATH=src``; this module does no
+path setup of its own. Database checks, backups and recovery run on a worker
+before the main window opens.
 
 Also hosts the ``--apply-update`` pre-launch hook, which must stay
 stdlib-only — it runs against a virtualenv that may hold no third-party
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import sys
 
 
@@ -30,7 +32,14 @@ def main(argv: list[str] | None = None) -> int:
     from sorter import logging_setup, paths
     from sorter.community import appenv
     from sorter.data.config import Config
-    from sorter.data.db import Database
+    from sorter.data.db import (
+        CorruptDatabaseError,
+        Database,
+        NewerDatabaseError,
+        is_database_corrupt,
+        newest_valid_backup,
+        restore_settings,
+    )
 
     # Before anything that logs. The data-folder move below is the one thing
     # that can't be: it decides where the log file goes.
@@ -67,15 +76,15 @@ def main(argv: list[str] | None = None) -> int:
     for line in appenv.startup_report(appenv.load_dotenv()):
         log.info("%s", line)
 
-    paths.ensure_directories()
     legacy_json = paths.app_data_dir() / "config.json"
 
-    db = Database()
-    db.ensure_initialized(legacy_config_json=legacy_json if legacy_json.exists() else None)
-
-    config = Config(db).load()
-
-    from sorter.ui.app import run_app
+    from sorter.ui.app import (
+        get_application,
+        prompt_database_restore,
+        run_app,
+        run_startup_task,
+        show_database_startup_error,
+    )
 
     # opencv-python bundles its own Qt and registers its plugin dir on
     # import (already done, transitively, by the line above). Loading cv2's
@@ -90,8 +99,56 @@ def main(argv: list[str] | None = None) -> int:
         else:
             os.environ.pop("QT_QPA_PLATFORM_PLUGIN_PATH", None)
 
-    run_app(config)
-    db.close()
+    app = get_application()
+    db = Database()
+
+    def initialize() -> Config:
+        paths.ensure_directories()
+        db.ensure_initialized(legacy_config_json=legacy_json, backup_session=True)
+        return Config(db).load()
+
+    try:
+        try:
+            config = run_startup_task(initialize)
+        except (sqlite3.Error, CorruptDatabaseError) as error:
+            if not is_database_corrupt(error):
+                raise
+            log.warning("Settings database is damaged: %s", error)
+            db.close()
+            backup = run_startup_task(newest_valid_backup)
+            restore = prompt_database_restore(backup)
+            if backup is None:
+                return 1
+            if not restore:
+                return 0
+
+            def recover() -> Config:
+                from PySide6.QtCore import QLockFile
+
+                lock = QLockFile(str(db.path.with_name(db.path.name + ".restore.lock")))
+                lock.setStaleLockTime(0)
+                if not lock.tryLock(0):
+                    raise OSError("Another process is restoring the settings database")
+                try:
+                    archived = restore_settings(db.path, backup)
+                    log.info("Restored settings from %s; damaged database kept at %s", backup, archived)
+                    return initialize()
+                finally:
+                    lock.unlock()
+
+            config = run_startup_task(recover)
+    except NewerDatabaseError as error:
+        log.warning("%s", error)
+        show_database_startup_error("These settings were saved by a newer version of CaseSorter.")
+        return 1
+    except (OSError, sqlite3.Error, CorruptDatabaseError):
+        log.exception("Could not open or recover the settings database")
+        show_database_startup_error("CaseSorter could not open the settings database. See the log for details.")
+        return 1
+    else:
+        run_app(config, app=app)
+    finally:
+        db.close()
     return 0
 
 

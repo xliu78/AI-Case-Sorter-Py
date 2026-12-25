@@ -41,6 +41,7 @@ def test_env_override_wins(monkeypatch, tmp_path: Path) -> None:
     assert paths.app_data_dir() == tmp_path
     assert paths.config_dir() == tmp_path / "config"
     assert paths.db_path() == tmp_path / "config" / "casesorter.db"
+    assert paths.backups_dir() == tmp_path / "backups"
     assert paths.token_cache_path() == tmp_path / "config" / "msal_cache.bin"
     assert paths.models_dir() == tmp_path / "models"
     assert paths.updates_dir() == tmp_path / "updates"
