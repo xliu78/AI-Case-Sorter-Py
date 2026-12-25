@@ -362,11 +362,12 @@ changed since increment 3, by surface:
   a Settings section. Neither of the pair is ever hidden — JL didn't
   discover Train existed — only inked `text_subtle`, with the page behind it
   saying why.
-- **Image processing follows the active model.** The primer-mask and crop
-  (Hough) settings have lived on the model row since the WinForms port;
-  nothing read them. The page now reads/writes the active
-  model and mirrors into `config.image_proc` (the live copy the run reads),
-  with a pristine model row inheriting the global rather than resetting it.
+- **Image processing follows the active model.** The page reads and writes
+  the active model's detection mode, normalized region, Hough tuning, and
+  primer mask. It mirrors those values into `config.image_proc`, which
+  Sort, Train, and AI Config use for captures. Older models default to
+  Automatic and inherit global Hough and primer tuning while those model
+  fields still hold their original defaults.
 - **Support package** (Help → Export support package…): the redacted
   configuration as report text to paste on Discord, or a ZIP with a
   machine-readable `config.json` beside it. API key reported as set/not set,
@@ -665,10 +666,10 @@ candidate work item; per-item agent tasks in a future increment.
   functionally overlapping but the guide's explicit-rotations workflow (and
   Balance-by-rotations) has no equivalent. Decide: adopt or document the
   difference.
-- [ ] **Image-processing detection modes** Manual (click-to-crop X/Y/R) and
-  Hybrid (manual region + auto inside) — the port has Hough only (line-scan
-  ported but hidden). Manual crop is the guide's escape hatch for difficult
-  lighting. (pp. 12–14)
+- [x] **Image-processing detection modes.** Manual centres the crop where
+  the operator clicks, with X, Y, and radius adjustable by one source pixel.
+  Hybrid searches for a circle within the chosen region and crops to the
+  region if it finds none. Automatic remains the default. (pp. 12–14)
 - [ ] **Processing modes** beyond Color (BlackAndWhite, Grayscale, EdgesOnly,
   Blur, GSBlur) as capture/model settings with their parameter sets. Verify
   what `model_mode` actually covers in the port; the guide's six modes are
