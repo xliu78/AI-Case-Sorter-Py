@@ -671,6 +671,9 @@ back through earlier saves, newest first. It covers both ways of saving:
 - It only deletes images you saved on this page since the app started and since
   you last switched models. After either, the button is dimmed; use **Images…**
   on the [Models](#models) page instead.
+- It is dimmed while a training run is going, because the run is reading those
+  images. It comes back, with the same saves to undo, when the run finishes,
+  fails or is cancelled.
 - It doesn't move the machine. The case has already dropped, so to save it
   under the right label you have to feed it again.
 - A new label you typed stays in the headstamp list, with its count back down.

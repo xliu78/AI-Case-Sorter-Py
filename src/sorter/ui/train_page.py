@@ -24,7 +24,8 @@ Four rules, each easy to get wrong:
 * **Undo deletes only what this session's saves wrote.** The history holds
   the exact paths ``save_current`` got back, lives in memory, and is dropped
   when the active model changes (``_sync_undo_model``). It never touches the
-  board: the case itself is long gone.
+  board: the case itself is long gone. It waits out a training run, which
+  opens the images as it goes and would fail on a missing one.
 
 Layout is Qt-idiomatic, and split by workflow: a Capture column that reads
 top-to-bottom as the loop itself (image → Feed → label+Save → readouts), the
@@ -87,11 +88,14 @@ from .dialog_training_progress import TrainingProgressDialog
 
 CROP_SIZE = 320
 AUTO_FEED_DELAY_MS = 50
+TRAINER_EXIT_POLL_MS = 200
 NO_VALUE = "—"
 NO_CROP_TEXT = "Click Feed to capture a case."
 AI_MODE_TEXT = "AI Config mode — activate a local model on the Models page to train."
 NO_HEADSTAMPS_TEXT = "No headstamps yet — type a label and save one."
 NO_BROKER_TOOLTIP = "Connect to the board first"
+UNDO_TOOLTIP = "Delete the image you saved last. Click again to step further back."
+UNDO_TRAINING_TEXT = "Undo is unavailable while training runs: the trainer is reading these images."
 CAPTURED_TEXT = "Captured. Pick a label, or click one in the counts list."
 PREDICTED_TEXT = "Predicted label loaded — Save to keep it, or pick another."
 NO_TORCH_TEXT = "Captured. PyTorch isn't installed, so nothing was predicted."
@@ -192,7 +196,7 @@ class TrainPage(QWidget):
         # A run ending re-enables the Train button even if the console is left
         # open; the manager posts these from its wait thread.
         for topic in ("training/done", "training/failed", "training/cancelled"):
-            self.bus.subscribe(topic, lambda _payload: self._update_buttons(self.active_model()))
+            self.bus.subscribe(topic, lambda _payload: self._on_training_ended())
 
         self.refresh()
 
@@ -249,7 +253,6 @@ class TrainPage(QWidget):
         self.save_button.clicked.connect(self.save_clicked)
         label_row.addWidget(self.save_button)
         self.undo_button = QPushButton("Undo", box)
-        self.undo_button.setToolTip("Delete the image you saved last. Click again to step further back.")
         self.undo_button.clicked.connect(self.undo_last_save)
         label_row.addWidget(self.undo_button)
         column.addLayout(label_row)
@@ -466,7 +469,11 @@ class TrainPage(QWidget):
         self.feed_button.setEnabled(has_model and connected)
         self.feed_button.setToolTip("" if connected else NO_BROKER_TOOLTIP)
         self.save_button.setEnabled(has_model and self._last_cropped is not None)
-        self.undo_button.setEnabled(bool(self._undo_history))
+        # The process, not the console: Undo comes back when the trainer is done
+        # with the files, even if its window is left open.
+        training = self.training_manager.is_running
+        self.undo_button.setEnabled(bool(self._undo_history) and not training)
+        self.undo_button.setToolTip(UNDO_TRAINING_TEXT if training else UNDO_TOOLTIP)
         self.label_combo.setEnabled(has_model)
         self.sort_check.setEnabled(has_model)
         self.settings_button.setEnabled(trainable)
@@ -480,6 +487,16 @@ class TrainPage(QWidget):
     def refresh_connection(self) -> None:
         """Re-evaluate the board-dependent controls. Cheap — no disk, no refill."""
         self._update_buttons(self.active_model())
+
+    def _on_training_ended(self) -> None:
+        """Re-evaluate the buttons now, and again once the trainer has exited.
+
+        A successful run's ``training/done`` is its own stdout marker, printed
+        before the process exits, and no event follows the exit itself.
+        """
+        self._update_buttons(self.active_model())
+        if self.training_manager.is_running:
+            QTimer.singleShot(TRAINER_EXIT_POLL_MS, self, self._on_training_ended)
 
     def _on_sort_while_training_toggled(self, enabled: bool) -> None:
         self.config.set_sort_while_training(bool(enabled))
@@ -741,6 +758,10 @@ class TrainPage(QWidget):
         model = self.active_model()
         self._sync_undo_model(model)
         if not self._undo_history:
+            self._update_buttons(model)
+            return
+        if self.training_manager.is_running:
+            self.status_label.setText(UNDO_TRAINING_TEXT)
             self._update_buttons(model)
             return
         entry = self._undo_history.pop()

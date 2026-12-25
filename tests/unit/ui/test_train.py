@@ -39,6 +39,8 @@ from sorter.ui.train_page import (
     PREDICTED_TEXT,
     UNAVAILABLE_TITLE_AI,
     UNAVAILABLE_TITLE_FOREIGN,
+    UNDO_TOOLTIP,
+    UNDO_TRAINING_TEXT,
     UndoEntry,
 )
 
@@ -1134,6 +1136,63 @@ def test_cancel_terminates_the_subprocess(trainable, page, window, tmp_path) -> 
     assert drain_until(window, lambda: dialog.finished_run)
     assert dialog.status_label.text() == "Cancelled."
     assert not page.training_manager.is_running
+
+
+@pytest.mark.parametrize("ending", ["done", "failed", "cancelled"])
+def test_undo_waits_out_a_training_run(qapp, trainable, page, window, tmp_path, ending) -> None:
+    """The trainer opens images as it goes, so none may vanish under it."""
+    saved = _save(page, window, "9mm FC")
+    finish = tmp_path / "finish"
+    # "done" is printed before the process exits; the sleep keeps that gap open.
+    ends = {"done": 'emit("done", best_val_acc=0.1); time.sleep(0.5)', "failed": "sys.exit(3)", "cancelled": ""}
+    page.training_script = write_stub_trainer(
+        tmp_path,
+        f"""
+        import os
+        emit("start", epochs=99, classes=1, images=1)
+        while not os.path.exists({str(finish)!r}):
+            time.sleep(0.02)
+        {ends[ending]}
+        """,
+    )
+    assert page.undo_button.isEnabled()
+    assert page.undo_button.toolTip() == UNDO_TOOLTIP
+
+    page.start_training()
+    dialog = page.progress_dialog
+    assert dialog is not None
+    assert not page.undo_button.isEnabled()
+    assert page.undo_button.toolTip() == UNDO_TRAINING_TEXT
+
+    # Refused in the handler too, not only by the disabled button.
+    page.undo_last_save()
+    assert saved.exists()
+    assert page.status_label.text() == UNDO_TRAINING_TEXT
+    # A refresh mid-run (a page visit) must not re-enable it.
+    page.refresh()
+    assert not page.undo_button.isEnabled()
+
+    if ending == "cancelled":
+        dialog.cancel()
+    else:
+        finish.touch()
+
+    def undo_is_back() -> bool:
+        qapp.processEvents()
+        return page.undo_button.isEnabled()
+
+    # With the console still open: closing it isn't what brings Undo back.
+    assert drain_until(window, undo_is_back, timeout_s=15)
+    assert page.progress_dialog is dialog
+    assert not page.training_manager.is_running
+    assert page.undo_button.toolTip() == UNDO_TOOLTIP
+
+    page.undo_button.click()
+    assert not saved.exists()
+
+    assert drain_until(window, lambda: dialog.finished_run)
+    assert page.training_manager.wait(timeout=15)
+    dialog.close()
 
 
 def test_closing_the_console_mid_run_asks_first(trainable, page, window, tmp_path) -> None:
