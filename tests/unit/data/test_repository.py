@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from sorter.data.db import Database
-from sorter.data.models import Model
+from sorter.data.models import DEFAULT_DETECTION_REGION, ImageProcessingConfig, Model
 from sorter.data.repository import (
     CartridgeRepo,
     HeadstampRepo,
@@ -45,6 +45,8 @@ def test_model_round_trip(tmp_path: Path) -> None:
     model = Model(name="my45", cartridge_id=cart.id, model_mode="convnext_small")
     model.training_config.epochs = 25
     model.image_processing.primer_mode = "use"
+    model.image_processing.strategy = "hybrid"
+    model.image_processing.region = {"x": 0.23, "y": 0.7, "radius": 0.31}
     saved = repo.create(model)
     assert saved.id
 
@@ -54,6 +56,17 @@ def test_model_round_trip(tmp_path: Path) -> None:
     assert loaded.model_mode == "convnext_small"
     assert loaded.training_config.epochs == 25
     assert loaded.image_processing.primer_mode == "use"
+    assert loaded.image_processing.strategy == "hybrid"
+    assert loaded.image_processing.region == model.image_processing.region
+    assert ImageProcessingConfig.from_dict(loaded.image_processing.to_dict()) == loaded.image_processing
+
+
+def test_legacy_model_image_processing_dict_gets_a_default_region() -> None:
+    loaded = ImageProcessingConfig.from_dict({"strategy": "linescan", "primer_radius": 110})
+    assert loaded.strategy == "linescan"
+    assert loaded.primer_radius == 110
+    assert loaded.region == DEFAULT_DETECTION_REGION
+    assert ImageProcessingConfig.from_dict({"primer_radius": 110}).strategy == "hough"
 
 
 def test_model_rejects_unsupported_mode(tmp_path: Path) -> None:

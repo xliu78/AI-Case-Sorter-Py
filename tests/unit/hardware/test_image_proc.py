@@ -1,9 +1,10 @@
-"""Unit tests for image_proc — both crop strategies + primer mask."""
+"""Unit tests for image_proc crop strategies, presence and primer mask."""
 
 from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
 from sorter.hardware import image_proc
 
@@ -35,20 +36,89 @@ def test_linescan_crop_shape_and_content() -> None:
     assert out.mean() > 5, "Line-scan crop produced an all-black canvas"
 
 
-def test_crop_dispatch_always_uses_hough() -> None:
-    """crop_headstamp ignores `strategy` while linescan is hidden in the UI.
+@pytest.mark.parametrize("strategy", [None, "hough", "linescan", "unknown"])
+@pytest.mark.parametrize("detection", [None, (22.9, 21.5, 53.8)])
+def test_auto_dispatch_preserves_legacy_crop_pixels(strategy, detection, monkeypatch) -> None:
+    frame = np.random.default_rng(22).integers(0, 256, (180, 250, 3), dtype=np.uint8)
+    monkeypatch.setattr(image_proc, "hough_detect", lambda *_: detection)
+    config = {} if strategy is None else {"strategy": strategy}
+    # Independent reproduction of the previous square extraction and mask.
+    roi = frame[36:144, 71:179] if detection is None else frame[:77, :78]
+    expected = cv2.resize(roi, (480, 480), interpolation=cv2.INTER_CUBIC)
+    mask = np.zeros((480, 480), dtype=np.uint8)
+    cv2.circle(mask, (240, 240), 240, 255, -1)
+    expected[mask == 0] = 0
+    actual = image_proc.crop_headstamp(frame, config)
+    assert _is_480x480_bgr(actual)
+    np.testing.assert_array_equal(actual, expected)
 
-    Old configs with strategy='linescan' should silently route through Hough
-    so the user doesn't keep running the dormant code path. linescan_crop
-    remains callable directly for when we bring the UI back.
-    """
-    frame = _synthetic_headstamp()
-    out_hough = image_proc.crop_headstamp(frame, {"strategy": "hough"})
-    out_line_legacy = image_proc.crop_headstamp(frame, {"strategy": "linescan"})
-    assert _is_480x480_bgr(out_hough)
-    assert _is_480x480_bgr(out_line_legacy)
-    # Both routes produce the same output now.
-    assert np.array_equal(out_hough, out_line_legacy)
+
+@pytest.mark.parametrize("strategy", ["manual", "hybrid"])
+def test_region_crop_fallback_is_centred_at_an_edge(strategy) -> None:
+    frame = np.zeros((180, 240, 3), dtype=np.uint8)
+    # A unique marker at the region centre and a dark frame edge to its left.
+    frame[75:85, :80] = (50, 90, 125)
+    frame[77:84, 17:24] = (30, 150, 230)
+    config = {"strategy": strategy, "region": image_proc.region_from_pixels((20, 80, 40), 240, 180)}
+    actual, detection = image_proc.crop_headstamp_with_detection(frame, config)
+    assert detection is None
+    assert _is_480x480_bgr(actual)
+    np.testing.assert_array_equal(actual[240, 240], (30, 150, 230))
+    np.testing.assert_array_equal(actual[240, 100], (0, 0, 0))
+    np.testing.assert_array_equal(actual[240, 350], (50, 90, 125))
+
+
+def test_hybrid_detects_only_a_case_inside_the_region() -> None:
+    frame = np.zeros((400, 820, 3), dtype=np.uint8)
+    left, right = (160, 190), (630, 210)
+    # Identical circles on opposite sides.
+    cv2.circle(frame, left, 74, (210, 210, 210), -1)
+    cv2.circle(frame, right, 74, (210, 210, 210), -1)
+    params = {"dp": 1.2, "param2": 30, "min_radius": 60, "max_radius": 88}
+    config = {
+        "strategy": "hybrid",
+        "hough": params,
+        "region": image_proc.region_from_pixels((650, 210, 120), 820, 400),
+    }
+    crop, detection = image_proc.crop_headstamp_with_detection(frame, config)
+    assert detection is not None
+    assert detection[:2] == pytest.approx(right, abs=3)
+    assert _is_480x480_bgr(crop)
+    np.testing.assert_array_equal(crop[240, 240], (210, 210, 210))
+    assert image_proc.case_present(frame, config)
+
+    cv2.circle(frame, right, 74, (0, 0, 0), -1)
+    assert image_proc.case_present(frame, {"hough": params})
+    assert not image_proc.case_present(frame, config)
+    assert not image_proc.crop_headstamp(frame, config).any()
+
+
+def test_hybrid_rejects_a_circle_that_crosses_the_region_boundary(monkeypatch) -> None:
+    frame = np.zeros((300, 300, 3), dtype=np.uint8)
+    region = image_proc.region_from_pixels((150, 150, 100), 300, 300)
+    # ROI-local centre is offset by 60 px, so a radius of 50 extends beyond
+    # the chosen circle even though both centres are inside the search square.
+    monkeypatch.setattr(image_proc, "_hough_candidates", lambda *_: [(160, 100, 50), (100, 110, 35)])
+    _, detection = image_proc.crop_headstamp_with_detection(frame, {"strategy": "hybrid", "region": region})
+    assert detection == (150, 160, 35)
+
+
+def test_region_normalizes_axes_and_uses_short_side_for_radius() -> None:
+    region = image_proc.region_from_pixels((160, 360, 120), 640, 480)
+    assert region == {"x": 0.25, "y": 0.75, "radius": 0.25}
+    assert image_proc.region_to_pixels({"region": region}, 640, 480) == (160, 360, 120)
+    assert image_proc.region_to_pixels({"region": region}, 960, 720) == (240, 540, 180)
+    assert image_proc.region_to_pixels({"region": region}, 480, 640) == (120, 480, 120)
+
+
+def test_manual_presence_uses_brightness_inside_region_without_hough(monkeypatch) -> None:
+    frame = np.zeros((120, 240, 3), dtype=np.uint8)
+    frame[:, 120:] = 180
+    monkeypatch.setattr(cv2, "HoughCircles", lambda *_a, **_kw: pytest.fail("Manual must skip Hough"))
+    config = {"strategy": "manual", "region": {"x": 0.75, "y": 0.5, "radius": 0.2}}
+    assert image_proc.case_present(frame, config)
+    config["region"]["x"] = 0.25
+    assert not image_proc.case_present(frame, config)
 
 
 def test_primer_mask_hide_reduces_center_brightness() -> None:

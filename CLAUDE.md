@@ -201,7 +201,7 @@ flowchart TB
     CLF --> LI["ml.local_inference (torch)"]
     CLF --> API["ml.api_client (HTTP)"]
 
-    CAM --> IP["hardware.image_proc<br/>Hough crop"]
+    CAM --> IP["hardware.image_proc<br/>Headstamp crop"]
 
     TM --> TC["train_convnext.py<br/>ConvNeXt, separate process"]
 ```
@@ -672,9 +672,13 @@ between them from the Sort page's template dropdown.
   URL, renders the `{{headstamps}}` prompt placeholder, parses `choices[0]...`
   and a top-level `confidence` float.
 - **`image_proc.py`** — crops the headstamp to a fixed **480×480 BGR** canvas.
-  Default strategy: **Hough circles** (`HoughParams`); a dormant **line-scan**
-  strategy is ported but UI-hidden. `apply_primer_mask` (none/use/hide),
-  `overlay_detection` for preview.
+  Automatic uses Hough circles. Manual crops to a normalized region, and
+  Hybrid uses Hough within the region with a region-centred fallback. Manual
+  and Hybrid pad crops crossing the frame edge. The dormant line-scan value
+  resolves to Automatic. `case_present` measures the selected disc in Manual
+  and requires a detection in Automatic and Hybrid. The settings preview uses
+  the same crop pipeline and draws the selected region and detected circle.
+  `apply_primer_mask` handles the optional primer post-processing.
 
 ### Training & evaluation (`sorter/training/`, plus evaluation in `sorter/ml/` and ZIP import/export in `sorter/data/model_io.py`)
 - **`training/manager.py`** — `TrainingManager`: spawns `train_convnext.py` as a
@@ -1187,8 +1191,11 @@ are `dialog_*.py`.
   the **active model's** crop/primer values (`Model.image_processing`,
   `use_primer_mask`/`hide_primer`/`primer_mask_size`) and mirrors them into
   `config.image_proc`, which stays the live copy `run_controller` reads. A
-  model row still holding the dataclass defaults inherits the global instead
-  of resetting it. LED brightness stays global — it is a board setting.
+  model row still holding the legacy Hough and primer defaults inherits the
+  global tuning. Detection strategy and region always follow the active
+  model. Region centre coordinates are fractions of frame width and height,
+  and radius is a fraction of the shorter side. LED brightness stays global
+  because it is a board setting.
 - **Support package.** Help → Export support package… renders
   `support_bundle.collect_data` as pasteable text, or a ZIP with
   `config.json` beside it. Redaction happens at collection time, not at

@@ -34,6 +34,22 @@ def test_settings_round_trip(tmp_path: Path) -> None:
     assert reloaded.api["model"] == "test-model"
 
 
+def test_old_image_processing_settings_load_and_new_region_round_trips(tmp_path: Path) -> None:
+    db = _new_db(tmp_path)
+    SettingsRepo(db).set("image_proc", {"hough": {"min_radius": 119}})
+    cfg = Config(db).load()
+    assert cfg.image_proc["strategy"] == "hough"
+    assert cfg.image_proc["region"] == DEFAULTS["image_proc"]["region"]
+    assert cfg.image_proc["hough"]["min_radius"] == 119
+
+    region = {"x": 0.23, "y": 0.74, "radius": 0.3}
+    cfg.image_proc.update(strategy="hybrid", region=region)
+    cfg.save()
+    reloaded = Config(db).load()
+    assert reloaded.image_proc["strategy"] == "hybrid"
+    assert reloaded.image_proc["region"] == region
+
+
 def test_add_remove_headstamps_via_helpers(tmp_path: Path) -> None:
     db = _new_db(tmp_path)
     _activate_seeded_model(db)
