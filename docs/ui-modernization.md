@@ -334,7 +334,8 @@ changed since increment 3, by surface:
   with the live camera an off-by-default toggle beneath it (Seth: the
   Windows app's layout — the operator watches the *crop* and the call made
   on it); the current headstamp/confidence sits under it. The grid header
-  row carries "Sorted this run" + Reset + the template picker (they belong
+  row carries "Sorted this run" + the template picker, with Assign by
+  headstamp / Reset / Clear slots left-aligned on a row under it (they belong
   with what they count), and one foot strip carries Manual feed / Run
   options / **Start green at the far right**. Moderator notes and the
   community model-update prompt ride the same strip and status bar.

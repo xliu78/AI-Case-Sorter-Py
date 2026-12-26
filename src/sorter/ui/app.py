@@ -53,6 +53,7 @@ from PySide6.QtGui import (
     QImage,
     QKeySequence,
     QPixmap,
+    QResizeEvent,
 )
 from PySide6.QtWidgets import (
     QApplication,
@@ -358,6 +359,42 @@ def _configure_dock_manager() -> None:
         ads.CDockManager.setConfigFlag(flag, True)
 
 
+class _PageStack(QStackedWidget):
+    """The activity pages, asking only for the room the current one needs.
+
+    A stock ``QStackedWidget`` takes the size of its largest page, so the
+    Settings page put a horizontal scrollbar on every other one at the default
+    window size. Height-for-width is folded into the minimum size rather than
+    advertised: a parent layout asks the stack's own layout for it, not this
+    widget, and that answers for the tallest page again.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.currentChanged.connect(lambda _index: self.updateGeometry())
+
+    def minimumSizeHint(self) -> QSize:
+        page = self.currentWidget()
+        if page is None:
+            return super().minimumSizeHint()
+        size = page.minimumSizeHint().expandedTo(page.minimumSize())
+        if page.hasHeightForWidth():
+            size.setHeight(max(size.height(), page.heightForWidth(max(self.width(), size.width()))))
+        return size
+
+    def sizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return super().sizeHint() if page is None else page.sizeHint().expandedTo(self.minimumSizeHint())
+
+    def hasHeightForWidth(self) -> bool:
+        return False
+
+    def resizeEvent(self, event: QResizeEvent) -> None:
+        super().resizeEvent(event)
+        if event.size().width() != event.oldSize().width():
+            self.updateGeometry()  # wrapped text needs a different height now
+
+
 class QtMainWindow(QMainWindow):
     def __init__(self, config: Any, *, auto_connect: bool = True) -> None:
         super().__init__()
@@ -505,7 +542,7 @@ class QtMainWindow(QMainWindow):
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
-        self.pages = QStackedWidget(central)
+        self.pages = _PageStack(central)
         self._pages_by_name: dict[str, QWidget] = {}
         self._add_page("Sort", self._build_sort_page())
         self._add_page("Train", self._build_train_page())

@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QLabel, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
 from .conftest import drain_until, seed_model
 
@@ -187,3 +187,112 @@ def test_the_slot_buttons_are_in_view_at_the_default_window_size(seeded, qapp) -
 
     for button in (seeded.assign_by_headstamp_button, seeded.clear_slots_button):
         assert button.visibleRegion().boundingRect() == button.rect(), button.text()
+
+
+def workspace_scroll(window) -> QScrollArea:
+    """The scroll area QtAds wraps the sidebar and pages in."""
+    widget = window.pages.parentWidget()
+    while not isinstance(widget, QScrollArea):
+        widget = widget.parentWidget()
+    return widget
+
+
+def settle(qapp) -> None:
+    """A size change climbs one layout per event round: page, stack, dock."""
+    for _ in range(6):
+        qapp.processEvents()
+
+
+def fully_in_view_sideways(widget: QWidget, scroll: QScrollArea) -> bool:
+    left = widget.mapTo(scroll.viewport(), widget.rect().topLeft()).x()
+    return left >= 0 and left + widget.width() <= scroll.viewport().width()
+
+
+def test_sort_does_not_scroll_sideways_after_visiting_settings(seeded, qapp) -> None:
+    """Settings is the widest page; its width must not outlive the visit."""
+    seeded.resize(1024, 768)
+    seeded.show()
+    scroll = workspace_scroll(seeded)
+    controls = (
+        seeded.run_button,
+        seeded.run_options_button,
+        seeded.template_combo,
+        seeded.template_new_button,
+        seeded.template_edit_button,
+    )
+
+    def assert_sort_fits() -> None:
+        settle(qapp)
+        assert scroll.horizontalScrollBar().maximum() == scroll.verticalScrollBar().maximum() == 0
+        assert all(fully_in_view_sideways(control, scroll) for control in controls)
+
+    assert_sort_fits()
+    dock = seeded.serial_dock.geometry()
+
+    seeded.go_to_activity("Settings")
+    settle(qapp)
+    scroll.horizontalScrollBar().setValue(scroll.horizontalScrollBar().maximum())
+    assert seeded.serial_dock.geometry() == dock
+
+    seeded.go_to_activity("Sort")
+    assert_sort_fits()
+    assert seeded.serial_dock.geometry() == dock
+
+    # The empty state and the grid swap inside the page, not by navigation.
+    for index in (1, 0):
+        seeded.sort_stack.setCurrentIndex(index)
+        assert_sort_fits()
+
+
+def test_a_page_that_outgrows_the_window_still_scrolls_to_its_edges(seeded, qapp) -> None:
+    """Growing while shown counts too, and shrinking gives the room back."""
+    seeded.resize(1024, 768)
+    page = QWidget()
+    content = QWidget(page)
+    seeded._add_page("Wide", page)
+    seeded.show()
+    seeded.show_page("Wide")
+    settle(qapp)
+    scroll = workspace_scroll(seeded)
+    assert scroll.horizontalScrollBar().maximum() == scroll.verticalScrollBar().maximum() == 0
+
+    page.setMinimumSize(scroll.viewport().size() * 2)
+    settle(qapp)
+    content.setGeometry(page.width() - 10, page.height() - 10, 10, 10)
+    content.show()
+    for bar in (scroll.horizontalScrollBar(), scroll.verticalScrollBar()):
+        assert bar.maximum() > 0
+        bar.setValue(bar.maximum())
+    settle(qapp)
+    assert content.visibleRegion().boundingRect() == content.rect()
+
+    page.setMinimumSize(0, 0)
+    settle(qapp)
+    assert scroll.horizontalScrollBar().maximum() == scroll.verticalScrollBar().maximum() == 0
+
+
+def test_text_that_wraps_past_the_window_scrolls_to_its_last_line(seeded, qapp) -> None:
+    """Wrapped text needs height for its width, which no plain size hint carries."""
+    seeded.resize(1024, 768)
+    page = QWidget()
+    label = QLabel("Short", page)
+    label.setWordWrap(True)
+    last = QLabel("Last", page)
+    column = QVBoxLayout(page)
+    column.addWidget(label)
+    column.addWidget(last)
+    seeded._add_page("Wrapped", page)
+    seeded.show()
+    seeded.show_page("Wrapped")
+    settle(qapp)
+    scroll = workspace_scroll(seeded)  # held: the bar's wrapper dies with it
+    bar = scroll.verticalScrollBar()
+    assert bar.maximum() == 0
+
+    label.setText("wrapped words " * 1000)
+    settle(qapp)
+    assert bar.maximum() > 0
+    assert label.height() >= label.heightForWidth(label.width())
+    bar.setValue(bar.maximum())
+    settle(qapp)
+    assert last.visibleRegion().boundingRect() == last.rect()
