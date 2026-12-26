@@ -691,7 +691,7 @@ ZH_CN: dict[str, str] = {
     "Sort motor current": "分拣电机电流",
     "Case fan speed": "机箱风扇转速",
     "Debounce timeout (ms)": "去抖超时（毫秒）",
-    "Debounce pause (ms)": "去抖间隔（毫秒）",
+    "Debounce pause (ms)": "去抖等待（毫秒）",
     "Camera LED level": "相机 LED 亮度",
     "Slot count": "槽位数量",
     "Sort slot steps": "分拣槽位步数",
