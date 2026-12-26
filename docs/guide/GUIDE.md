@@ -19,8 +19,8 @@ day, in the order you meet them.
 - [Models](#models) — the model library: activate, edit, import, export.
 - [Community](#community) — browse and install published models.
 - [Settings](#settings) — [Camera](#camera), [Serial](#serial), [Image
-  Processing](#image-processing), [Theme](#theme) and [Import from
-  Windows](#import-from-windows).
+  Processing](#image-processing), [Theme](#theme), [Language](#language) and
+  [Import from Windows](#import-from-windows).
 - [Getting help](#getting-help) — this guide, the [support
   package](#support-package) and [updates](#updates).
 
@@ -1016,6 +1016,26 @@ the editor open so you can keep adjusting — **Close** ends the session;
 **Create new…** saves under a name you pick, and a built-in is never
 overwritten either way. A theme can also be exported to a file and imported
 on another machine.
+
+### Language
+
+Chooses the language of the app: **English** or **简体中文** (Simplified
+Chinese). To switch, open **Settings → Language / 语言**, pick a language from
+the list, then close the app and start it again. The choice is saved at once
+but takes effect at the next start; a note beside the list says so until then.
+
+The entry is written in both languages whichever one is in use, so it can
+always be found again. In Chinese it is **设置 → Language / 语言**.
+
+The Sort, Train, Models and Settings pages, the Serial Monitor and Catch-All
+panels, the menus and the status bar are translated. The AI Config and
+Community pages, the other panels' contents, some less common dialogs and this
+guide are still in English. Your own names (headstamps, models, cartridges,
+sorting templates) and what the board sends are always shown as they are, and
+log files are always in English.
+
+On Linux, showing Chinese needs a Chinese font such as Noto Sans CJK; if you
+see empty boxes instead of characters, install one from your distribution.
 
 ### Import from Windows
 
