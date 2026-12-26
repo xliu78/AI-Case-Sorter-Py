@@ -27,10 +27,17 @@ from PySide6.QtWidgets import (
 )
 
 from .formatting import escape_mnemonic
+from .i18n import known, tr
 
-
-def _mode_noun(mode: str) -> str:
-    return "package-mode " if mode == "package" else ""
+# (package mode, can be deleted) -> the edit dialog's hint.
+_EDIT_HINTS = {
+    (False, True): "A template for the active model. "
+    "Deleting one drops its slot layout — the headstamps themselves are untouched.",
+    (False, False): "A template for the active model. This is the only one, so it can't be deleted.",
+    (True, True): "A package-mode template for the active model. "
+    "Deleting one drops its slot layout — the headstamps themselves are untouched.",
+    (True, False): "A package-mode template for the active model. This is the only one, so it can't be deleted.",
+}
 
 
 class _TemplateDialog(QDialog):
@@ -42,8 +49,8 @@ class _TemplateDialog(QDialog):
         self.setMinimumWidth(340)
         self.column = QVBoxLayout(self)
         self.name_edit = QLineEdit(self)
-        self.name_edit.setPlaceholderText("Template name")
-        self.column.addWidget(QLabel("Template name", self))
+        self.name_edit.setPlaceholderText(tr("Template name"))
+        self.column.addWidget(QLabel(tr("Template name"), self))
         self.column.addWidget(self.name_edit)
         # Attributes, not methods: a test replaces them so nothing modal opens.
         self.notify: Callable[[str, str], None] = self._warn
@@ -72,23 +79,29 @@ class NewTemplateDialog(_TemplateDialog):
         current_name: str,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__("New Sorting Template", parent)
+        super().__init__(tr("New Sorting Template"), parent)
         self.config = config
         self.mode = mode
         self.created: Any | None = None
 
-        self.copy_radio = QRadioButton(f"Copy the slot assignments from “{escape_mnemonic(current_name)}”", self)
+        self.copy_radio = QRadioButton(
+            tr("Copy the slot assignments from “{name}”", name=escape_mnemonic(current_name)), self
+        )
         self.copy_radio.setChecked(True)
-        self.blank_radio = QRadioButton("Start fresh with no slot assignments", self)
+        self.blank_radio = QRadioButton(tr("Start fresh with no slot assignments"), self)
         self.column.addWidget(self.copy_radio)
         self.column.addWidget(self.blank_radio)
         self._hint(
-            f"Saved as a {_mode_noun(mode)}template for the active model. "
-            "Switching templates swaps the whole slot layout."
+            tr(
+                "Saved as a package-mode template for the active model. "
+                "Switching templates swaps the whole slot layout."
+                if mode == "package"
+                else "Saved as a template for the active model. Switching templates swaps the whole slot layout."
+            )
         )
 
         buttons = QDialogButtonBox(self)
-        create = buttons.addButton("Create", QDialogButtonBox.ButtonRole.AcceptRole)
+        create = buttons.addButton(tr("Create"), QDialogButtonBox.ButtonRole.AcceptRole)
         create.setObjectName("action")
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         create.clicked.connect(self.create_template)
@@ -104,7 +117,7 @@ class NewTemplateDialog(_TemplateDialog):
                 mode=self.mode,
             )
         except ValueError as exc:
-            self.notify("Can't create template", str(exc))
+            self.notify(tr("Can't create template"), known(str(exc)))
             return
         self.accept()
 
@@ -120,7 +133,7 @@ class EditTemplateDialog(_TemplateDialog):
         can_delete: bool,
         parent: QWidget | None = None,
     ) -> None:
-        super().__init__("Edit Sorting Template", parent)
+        super().__init__(tr("Edit Sorting Template"), parent)
         self.config = config
         self.template = template
         # The template left active once the dialog closes (a delete loads
@@ -129,24 +142,17 @@ class EditTemplateDialog(_TemplateDialog):
 
         self.name_edit.setText(template.name)
         self.name_edit.selectAll()
-        self._hint(
-            f"A {_mode_noun(template.mode)}template for the active model. "
-            + (
-                "Deleting one drops its slot layout — the headstamps themselves are untouched."
-                if can_delete
-                else "This is the only one, so it can't be deleted."
-            )
-        )
+        self._hint(tr(_EDIT_HINTS[template.mode == "package", can_delete]))
 
         buttons = QDialogButtonBox(self)
         if can_delete:
-            delete = buttons.addButton("Delete", QDialogButtonBox.ButtonRole.DestructiveRole)
+            delete = buttons.addButton(tr("Delete"), QDialogButtonBox.ButtonRole.DestructiveRole)
             delete.setObjectName("danger")
             delete.clicked.connect(self.delete_template)
             self.delete_button: QPushButton | None = delete
         else:
             self.delete_button = None
-        save = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        save = buttons.addButton(tr("Save"), QDialogButtonBox.ButtonRole.AcceptRole)
         save.setObjectName("action")
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save.clicked.connect(self.rename_template)
@@ -158,21 +164,24 @@ class EditTemplateDialog(_TemplateDialog):
         try:
             self.config.rename_slot_template(self.template.id, self.name_edit.text())
         except ValueError as exc:
-            self.notify("Can't rename template", str(exc))
+            self.notify(tr("Can't rename template"), known(str(exc)))
             return
         self.active = self.template
         self.accept()
 
     def delete_template(self) -> None:
         if not self.confirm(
-            "Delete template",
-            f"Delete the sorting template “{self.template.name}”?\n\n"
-            "Its slot assignments are lost; the headstamps themselves are untouched.",
+            tr("Delete template"),
+            tr(
+                "Delete the sorting template “{name}”?\n\n"
+                "Its slot assignments are lost; the headstamps themselves are untouched.",
+                name=self.template.name,
+            ),
         ):
             return
         try:
             self.active = self.config.delete_slot_template(self.template.id)
         except ValueError as exc:
-            self.notify("Can't delete template", str(exc))
+            self.notify(tr("Can't delete template"), known(str(exc)))
             return
         self.accept()

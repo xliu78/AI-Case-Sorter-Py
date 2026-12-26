@@ -26,8 +26,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..data.models import TrainingConfig
+from .i18n import tr
 
-SWA_MODES = ("scheduled", "adaptive")
+SWA_MODES = ("scheduled", "adaptive")  # stored values; shown through tr
 
 # (key, label, minimum, maximum, step, decimals) — decimals 0 means an int field.
 NUMERIC_FIELDS: tuple[tuple[str, str, float, float, float, int], ...] = (
@@ -90,7 +91,7 @@ class TrainingConfigDialog(QDialog):
         # key -> the widget holding it; save() reads the whole dict back.
         self.fields: dict[str, Any] = {}
 
-        self.setWindowTitle("Training settings")
+        self.setWindowTitle(tr("Training settings"))
         self.setMinimumWidth(420)
         column = QVBoxLayout(self)
 
@@ -100,7 +101,7 @@ class TrainingConfigDialog(QDialog):
         column.addLayout(form)
 
         for key, label in BOOL_FIELDS:
-            check = QCheckBox(label, self)
+            check = QCheckBox(tr(label), self)
             check.setChecked(bool(getattr(config, key)))
             self.fields[key] = check
             column.addWidget(check)
@@ -109,7 +110,7 @@ class TrainingConfigDialog(QDialog):
         column.addWidget(self._build_swa_group())
 
         buttons = QDialogButtonBox(self)
-        save = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        save = buttons.addButton(tr("Save"), QDialogButtonBox.ButtonRole.AcceptRole)
         save.setObjectName("action")
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save.clicked.connect(self.save)
@@ -134,12 +135,12 @@ class TrainingConfigDialog(QDialog):
             widget.setSingleStep(float(step))
             widget.setValue(float(value))
         self.fields[key] = widget
-        form.addRow(label, widget)
+        form.addRow(tr(label), widget)
 
     def _build_focal_group(self) -> QGroupBox:
-        box = QGroupBox("Focal loss", self)
+        box = QGroupBox(tr("Focal loss"), self)
         column = QVBoxLayout(box)
-        check = QCheckBox("Use focal loss", box)
+        check = QCheckBox(tr("Use focal loss"), box)
         check.setChecked(bool(self.config.use_focal_loss))
         self.fields["use_focal_loss"] = check
         column.addWidget(check)
@@ -150,9 +151,9 @@ class TrainingConfigDialog(QDialog):
         return box
 
     def _build_swa_group(self) -> QGroupBox:
-        box = QGroupBox("Stochastic weight averaging (SWA)", self)
+        box = QGroupBox(tr("Stochastic weight averaging (SWA)"), self)
         column = QVBoxLayout(box)
-        check = QCheckBox("Use stochastic weight averaging", box)
+        check = QCheckBox(tr("Use stochastic weight averaging"), box)
         check.setChecked(bool(self.config.use_swa))
         self.fields["use_swa"] = check
         column.addWidget(check)
@@ -161,11 +162,12 @@ class TrainingConfigDialog(QDialog):
         for spec in SWA_FIELDS:
             self._add_numeric(form, spec)
         mode = QComboBox(box)
-        mode.addItems(list(SWA_MODES))
+        for name in SWA_MODES:
+            mode.addItem(tr(name), name)
         if self.config.swa_mode in SWA_MODES:
-            mode.setCurrentText(self.config.swa_mode)
+            mode.setCurrentIndex(SWA_MODES.index(self.config.swa_mode))
         self.fields["swa_mode"] = mode
-        form.addRow("SWA mode", mode)
+        form.addRow(tr("SWA mode"), mode)
         column.addLayout(form)
         return box
 
@@ -178,7 +180,7 @@ class TrainingConfigDialog(QDialog):
             if isinstance(widget, QCheckBox):
                 out[key] = widget.isChecked()
             elif isinstance(widget, QComboBox):
-                out[key] = widget.currentText()
+                out[key] = widget.currentData()
             else:
                 out[key] = widget.value()
         return out

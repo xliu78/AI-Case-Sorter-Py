@@ -44,6 +44,7 @@ from ..data.models import (
     model_mode_label,
 )
 from ..data.repository import CartridgeRepo, ModelRepo
+from .i18n import known, tr
 
 # Persisted value <-> label shown in the combo box.
 FEEDBACK_MODE_LABELS = {
@@ -51,7 +52,6 @@ FEEDBACK_MODE_LABELS = {
     "OnRunComplete": "On run complete",
     "Manual": "Manual",
 }
-_FEEDBACK_MODE_BY_LABEL = {label: value for value, label in FEEDBACK_MODE_LABELS.items()}
 
 DEFAULT_PRIMER_SIZE = 135
 
@@ -85,13 +85,13 @@ class ModelEditorDialog(QDialog):
         # Attribute, not method: a test replaces it so nothing modal opens.
         self.notify: Callable[[str, str], None] = self._warn
 
-        self.setWindowTitle("Edit Model" if existing else "New Model")
+        self.setWindowTitle(tr("Edit Model") if existing else tr("New Model"))
         self.setMinimumWidth(400)
         column = QVBoxLayout(self)
 
         form = QFormLayout()
         self.name_edit = QLineEdit(existing.name if existing else "", self)
-        form.addRow("Name", self.name_edit)
+        form.addRow(tr("Name"), self.name_edit)
 
         self.cartridge_combo = QComboBox(self)
         self._cartridges = self.cartridge_repo.list()
@@ -101,7 +101,7 @@ class ModelEditorDialog(QDialog):
             index = self.cartridge_combo.findData(existing.cartridge_id)
             if index >= 0:
                 self.cartridge_combo.setCurrentIndex(index)
-        form.addRow("Cartridge", self.cartridge_combo)
+        form.addRow(tr("Cartridge"), self.cartridge_combo)
 
         self.mode_combo = QComboBox(self)
         # MODEL_MODES, not SUPPORTED_MODEL_MODES: "openai" is a legal mode —
@@ -115,15 +115,15 @@ class ModelEditorDialog(QDialog):
             self.mode_combo.setCurrentIndex(self.mode_combo.findData(existing.model_mode))
         # "Training mode", as the Windows app names it — "Model type" collided
         # with the library table's Type column, which means ownership.
-        form.addRow("Training mode", self.mode_combo)
+        form.addRow(tr("Training mode"), self.mode_combo)
 
         self.primer_spin = QSpinBox(self)
         self.primer_spin.setRange(0, 512)
         self.primer_spin.setValue(int(existing.primer_mask_size) if existing else DEFAULT_PRIMER_SIZE)
-        form.addRow("Primer mask size (px)", self.primer_spin)
+        form.addRow(tr("Primer mask size (px)"), self.primer_spin)
         column.addLayout(form)
 
-        self.hide_primer_check = QCheckBox("Hide primer in cropped image", self)
+        self.hide_primer_check = QCheckBox(tr("Hide primer in cropped image"), self)
         self.hide_primer_check.setChecked(bool(existing.hide_primer) if existing else True)
         column.addWidget(self.hide_primer_check)
 
@@ -134,7 +134,7 @@ class ModelEditorDialog(QDialog):
             column.addWidget(self._build_feedback_group(existing))
 
         buttons = QDialogButtonBox(self)
-        save = buttons.addButton("Save", QDialogButtonBox.ButtonRole.AcceptRole)
+        save = buttons.addButton(tr("Save"), QDialogButtonBox.ButtonRole.AcceptRole)
         save.setObjectName("action")
         buttons.addButton(QDialogButtonBox.StandardButton.Cancel)
         save.clicked.connect(self.save)
@@ -145,25 +145,27 @@ class ModelEditorDialog(QDialog):
     # ----- feedback loop ------------------------------------------------------
 
     def _build_feedback_group(self, model: Model) -> QGroupBox:
-        box = QGroupBox("Community feedback loop", self)
+        box = QGroupBox(tr("Community feedback loop"), self)
         column = QVBoxLayout(box)
 
-        self.fb_enabled_check = QCheckBox("Participate in feedback loop", box)
+        self.fb_enabled_check = QCheckBox(tr("Participate in feedback loop"), box)
         self.fb_enabled_check.setChecked(bool(model.feedback_loop_enabled))
         self.fb_enabled_check.toggled.connect(self._on_feedback_toggled)
         column.addWidget(self.fb_enabled_check)
 
         form = QFormLayout()
         self.fb_mode_combo = QComboBox(box)
-        self.fb_mode_combo.addItems([FEEDBACK_MODE_LABELS[m] for m in FEEDBACK_UPLOAD_MODES])
-        self.fb_mode_combo.setCurrentText(
-            FEEDBACK_MODE_LABELS.get(model.feedback_loop_upload_mode, FEEDBACK_MODE_LABELS["Instant"])
+        for mode in FEEDBACK_UPLOAD_MODES:
+            self.fb_mode_combo.addItem(tr(FEEDBACK_MODE_LABELS[mode]), mode)
+        saved = model.feedback_loop_upload_mode
+        self.fb_mode_combo.setCurrentIndex(
+            self.fb_mode_combo.findData(saved if saved in FEEDBACK_MODE_LABELS else "Instant")
         )
-        form.addRow("Upload mode", self.fb_mode_combo)
+        form.addRow(tr("Upload mode"), self.fb_mode_combo)
 
-        floor = QLabel(f"{int(model.feedback_loop_confidence_floor)}%  (set by publisher)", box)
+        floor = QLabel(tr("{percent}%  (set by publisher)", percent=int(model.feedback_loop_confidence_floor)), box)
         floor.setObjectName("rowHint")
-        form.addRow("Confidence floor", floor)
+        form.addRow(tr("Confidence floor"), floor)
         column.addLayout(form)
 
         self._on_feedback_toggled(self.fb_enabled_check.isChecked())
@@ -180,21 +182,21 @@ class ModelEditorDialog(QDialog):
     def save(self) -> None:
         name = self.name_edit.text().strip()
         if not name:
-            self.notify("Missing name", "Please enter a model name.")
+            self.notify(tr("Missing name"), tr("Please enter a model name."))
             return
         cartridge_id = self.cartridge_combo.currentData()
         if cartridge_id is None:
-            self.notify("Missing cartridge", "Pick a cartridge first.")
+            self.notify(tr("Missing cartridge"), tr("Pick a cartridge first."))
             return
         mode = self.mode_combo.currentData()
         if mode not in MODEL_MODES:
-            self.notify("Invalid model type", f"Unknown model: {mode}")
+            self.notify(tr("Invalid model type"), tr("Unknown model: {mode}", mode=mode))
             return
 
         try:
             self.saved_id = self._persist(name, int(cartridge_id), mode)
         except Exception as exc:
-            self.notify("Save failed", str(exc))
+            self.notify(tr("Save failed"), known(str(exc)))
             return
         self.accept()
 
@@ -223,10 +225,7 @@ class ModelEditorDialog(QDialog):
         if self.is_community:
             # Editable: the opt-in and the upload mode. Never the floor.
             existing.feedback_loop_enabled = self.fb_enabled_check.isChecked()
-            existing.feedback_loop_upload_mode = _FEEDBACK_MODE_BY_LABEL.get(
-                self.fb_mode_combo.currentText(),
-                existing.feedback_loop_upload_mode,
-            )
+            existing.feedback_loop_upload_mode = str(self.fb_mode_combo.currentData())
         with self.db.transaction():
             self.model_repo.update(existing)
         return existing.id

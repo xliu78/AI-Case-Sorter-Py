@@ -85,6 +85,7 @@ from ..training.dataset import class_counts, save_training_image
 from ..training.manager import TrainingJob, TrainingManager
 from .dialog_training_config import TrainingConfigDialog
 from .dialog_training_progress import TrainingProgressDialog
+from .i18n import known, tr
 
 CROP_SIZE = 320
 AUTO_FEED_DELAY_MS = 50
@@ -204,7 +205,7 @@ class TrainPage(QWidget):
 
     def _build_top_row(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        caption = QLabel("Active model", self)
+        caption = QLabel(tr("Active model"), self)
         caption.setObjectName("mutedLabel")
         row.addWidget(caption)
         self.active_label = QLabel(NO_VALUE, self)
@@ -216,12 +217,12 @@ class TrainPage(QWidget):
         """One column reading as the training loop (JL): the case image, Feed
         to drop the next one, the label to give it, Save — then the readouts.
         """
-        box = QGroupBox("Capture", self)
+        box = QGroupBox(tr("Capture"), self)
         self.capture_group = box
         outer = QHBoxLayout(box)
         column = QVBoxLayout()
 
-        self.crop_label = QLabel(NO_CROP_TEXT, box)
+        self.crop_label = QLabel(tr(NO_CROP_TEXT), box)
         self.crop_label.setObjectName("cropPanel")
         self.crop_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.crop_label.setWordWrap(True)
@@ -234,7 +235,7 @@ class TrainPage(QWidget):
         # it refills, not to either edge.
         self.feed_row = QHBoxLayout()
         self.feed_row.addStretch(1)
-        self.feed_button = QPushButton("Feed", box)
+        self.feed_button = QPushButton(tr("Feed"), box)
         self.feed_button.setObjectName("action")
         self.feed_button.clicked.connect(lambda: self.feed())
         self.feed_row.addWidget(self.feed_button)
@@ -242,17 +243,17 @@ class TrainPage(QWidget):
         column.addLayout(self.feed_row)
 
         label_row = QHBoxLayout()
-        label_caption = QLabel("Label", box)
+        label_caption = QLabel(tr("Label"), box)
         label_caption.setObjectName("mutedLabel")
         label_row.addWidget(label_caption)
         self.label_combo = QComboBox(box)
         self.label_combo.setEditable(True)
         self.label_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         label_row.addWidget(self.label_combo, 1)
-        self.save_button = QPushButton("Save image", box)
+        self.save_button = QPushButton(tr("Save image"), box)
         self.save_button.clicked.connect(self.save_clicked)
         label_row.addWidget(self.save_button)
-        self.undo_button = QPushButton("Undo", box)
+        self.undo_button = QPushButton(tr("Undo"), box)
         self.undo_button.clicked.connect(self.undo_last_save)
         label_row.addWidget(self.undo_button)
         column.addLayout(label_row)
@@ -266,10 +267,10 @@ class TrainPage(QWidget):
         self.predict_label = QLabel(NO_VALUE, box)
         self.breakdown_label = QLabel(NO_VALUE, box)
         self.breakdown_label.setWordWrap(True)
-        readouts.addRow("Predicted", self.prediction_label)
-        readouts.addRow("Image processing", self.image_proc_label)
-        readouts.addRow("Prediction time", self.predict_label)
-        readouts.addRow("Breakdown", self.breakdown_label)
+        readouts.addRow(tr("Predicted"), self.prediction_label)
+        readouts.addRow(tr("Image processing"), self.image_proc_label)
+        readouts.addRow(tr("Prediction time"), self.predict_label)
+        readouts.addRow(tr("Breakdown"), self.breakdown_label)
         column.addLayout(readouts)
 
         self.status_label = QLabel("", box)
@@ -288,26 +289,26 @@ class TrainPage(QWidget):
         Its own strip at the foot of the page, so the two buttons read as one
         cluster instead of straddling the capture controls.
         """
-        box = QGroupBox("Training", self)
+        box = QGroupBox(tr("Training"), self)
         self.training_group = box
         row = QHBoxLayout(box)
-        hint = QLabel("Train a new checkpoint from the images above.", box)
+        hint = QLabel(tr("Train a new checkpoint from the images above."), box)
         hint.setObjectName("mutedLabel")
         row.addWidget(hint)
         row.addStretch(1)
         # With the settings, not with Feed: routing cases while you train is a
         # training setting worn as a shortcut (JL).
-        self.sort_check = QCheckBox("Sort while training", box)
+        self.sort_check = QCheckBox(tr("Sort while training"), box)
         self.sort_check.setChecked(bool(self.config.sort_while_training))
         self.sort_check.setToolTip(
-            "Drop each labelled case into its own bin instead of the catch-all, using the label you picked."
+            tr("Drop each labelled case into its own bin instead of the catch-all, using the label you picked.")
         )
         self.sort_check.toggled.connect(self._on_sort_while_training_toggled)
         row.addWidget(self.sort_check)
-        self.settings_button = QPushButton("Training settings…", box)
+        self.settings_button = QPushButton(tr("Training settings…"), box)
         self.settings_button.clicked.connect(self.open_training_settings)
         row.addWidget(self.settings_button)
-        self.train_button = QPushButton("Start training", box)
+        self.train_button = QPushButton(tr("Start training"), box)
         self.train_button.setObjectName("action")
         self.train_button.clicked.connect(self.start_training)
         row.addWidget(self.train_button)
@@ -336,7 +337,7 @@ class TrainPage(QWidget):
         self.unavailable_text.setMaximumWidth(560)
         column.addWidget(self.unavailable_text, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self.unavailable_button = QPushButton(MODELS_JUMP_TEXT, panel)
+        self.unavailable_button = QPushButton(tr(MODELS_JUMP_TEXT), panel)
         self.unavailable_button.clicked.connect(self._open_models_page)
         column.addWidget(self.unavailable_button, 0, Qt.AlignmentFlag.AlignHCenter)
         return panel
@@ -347,13 +348,13 @@ class TrainPage(QWidget):
             go("Models")
 
     def _build_counts_group(self) -> QGroupBox:
-        box = QGroupBox("Image counts", self)
+        box = QGroupBox(tr("Image counts"), self)
         self.counts_group = box
         box.setMinimumWidth(280)
         column = QVBoxLayout(box)
         self.counts_list = QListWidget(box)
         self.counts_list.setObjectName("countsList")
-        self.counts_list.setToolTip("Click a headstamp to save the captured case under it and feed the next one.")
+        self.counts_list.setToolTip(tr("Click a headstamp to save the captured case under it and feed the next one."))
         # Wrapping top-to-bottom flow: fills a column alphabetically, then
         # starts the next one — reads like a directory listing, and a model
         # with 150+ classifications actually uses the width dragged into it
@@ -392,7 +393,7 @@ class TrainPage(QWidget):
         self._sync_undo_model(model)
         self._apply_availability(model)
         if model is None:
-            self.active_label.setText(AI_MODE_TEXT)
+            self.active_label.setText(tr(AI_MODE_TEXT))
             self.label_combo.clear()
             self.counts_list.clear()
             self._update_buttons(model)
@@ -424,14 +425,14 @@ class TrainPage(QWidget):
             self.stack.setCurrentIndex(0)
             return
         if model is None:
-            self.unavailable_title.setText(UNAVAILABLE_TITLE_AI)
-            self.unavailable_text.setText(UNAVAILABLE_TEXT_AI)
+            self.unavailable_title.setText(tr(UNAVAILABLE_TITLE_AI))
+            self.unavailable_text.setText(tr(UNAVAILABLE_TEXT_AI))
         elif is_openai_model(model):
-            self.unavailable_title.setText(UNAVAILABLE_TITLE_OPENAI)
-            self.unavailable_text.setText(UNAVAILABLE_TEXT_OPENAI.format(name=model.name))
+            self.unavailable_title.setText(tr(UNAVAILABLE_TITLE_OPENAI))
+            self.unavailable_text.setText(tr(UNAVAILABLE_TEXT_OPENAI, name=model.name))
         else:
-            self.unavailable_title.setText(UNAVAILABLE_TITLE_FOREIGN)
-            self.unavailable_text.setText(FOREIGN_MODEL_TEXT.format(name=model.name))
+            self.unavailable_title.setText(tr(UNAVAILABLE_TITLE_FOREIGN))
+            self.unavailable_text.setText(tr(FOREIGN_MODEL_TEXT, name=model.name))
         self.stack.setCurrentIndex(1)
 
     def is_available(self) -> bool:
@@ -449,7 +450,7 @@ class TrainPage(QWidget):
     def _render_counts(self, counts: dict[str, int]) -> None:
         self.counts_list.clear()
         if not counts:
-            placeholder = QListWidgetItem(NO_HEADSTAMPS_TEXT)
+            placeholder = QListWidgetItem(tr(NO_HEADSTAMPS_TEXT))
             placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
             self.counts_list.addItem(placeholder)
             return
@@ -467,13 +468,13 @@ class TrainPage(QWidget):
         # under the camera, so the button follows the connection the way the
         # Sort page's Start does. `feed()` itself still works board-less.
         self.feed_button.setEnabled(has_model and connected)
-        self.feed_button.setToolTip("" if connected else NO_BROKER_TOOLTIP)
+        self.feed_button.setToolTip("" if connected else tr(NO_BROKER_TOOLTIP))
         self.save_button.setEnabled(has_model and self._last_cropped is not None)
         # The process, not the console: Undo comes back when the trainer is done
         # with the files, even if its window is left open.
         training = self.training_manager.is_running
         self.undo_button.setEnabled(bool(self._undo_history) and not training)
-        self.undo_button.setToolTip(UNDO_TRAINING_TEXT if training else UNDO_TOOLTIP)
+        self.undo_button.setToolTip(tr(UNDO_TRAINING_TEXT) if training else tr(UNDO_TOOLTIP))
         self.label_combo.setEnabled(has_model)
         self.sort_check.setEnabled(has_model)
         self.settings_button.setEnabled(trainable)
@@ -531,7 +532,7 @@ class TrainPage(QWidget):
         self._torch_prompt_shown = True
         ensure_torch = getattr(self._win, "ensure_torch", None)
         if ensure_torch is None:
-            self.status_label.setText(NO_TORCH_TEXT)
+            self.status_label.setText(tr(NO_TORCH_TEXT))
             return True
 
         def resume() -> None:
@@ -557,7 +558,7 @@ class TrainPage(QWidget):
                 return
             self._feed_in_flight = True
 
-        self.status_label.setText("Feeding…")
+        self.status_label.setText(tr("Feeding…"))
         self.prediction_label.setText("")
 
         # Sort while training: route the dropping case to its headstamp's run
@@ -590,13 +591,13 @@ class TrainPage(QWidget):
             if broker is not None:
                 try:
                     if not broker.force_sort_and_move(feed_slot):
-                        return {"error": "Feed timeout"}
+                        return {"error": tr("Feed timeout")}
                 except Exception as exc:
-                    return {"error": f"Feed failed: {exc}"}
+                    return {"error": tr("Feed failed: {error}", error=exc)}
             started = time.perf_counter()
             frame = camera.capture_frame()
             if frame is None:
-                return {"error": "Camera capture failed"}
+                return {"error": tr("Camera capture failed")}
             cropped = image_proc.crop_headstamp(frame, proc_config)
             cropped = image_proc.apply_primer_mask(
                 cropped,
@@ -642,21 +643,23 @@ class TrainPage(QWidget):
             self.label_combo.setCurrentText(str(label))
             confidence = float(data.get("confidence") or 0.0)
             self.prediction_label.setText(f"{label}  ({confidence:.1f}%)")
-            self.status_label.setText(PREDICTED_TEXT)
+            self.status_label.setText(tr(PREDICTED_TEXT))
         elif "classify_error" in data:
-            self.status_label.setText(f"Classify failed: {data['classify_error']}")
+            self.status_label.setText(tr("Classify failed: {error}", error=data["classify_error"]))
         elif "floor_problem" in data:
-            self.status_label.setText(f"Captured, nothing predicted. {data['floor_problem']}")
+            self.status_label.setText(
+                tr("Captured, nothing predicted. {reason}", reason=known(str(data["floor_problem"])))
+            )
         elif classifier.has_local_checkpoint(self.active_model()) and not local_inference.is_installed():
-            self.status_label.setText(NO_TORCH_TEXT)
+            self.status_label.setText(tr(NO_TORCH_TEXT))
         else:
-            self.status_label.setText(CAPTURED_TEXT)
+            self.status_label.setText(tr(CAPTURED_TEXT))
         self._update_buttons(self.active_model())
 
     def _on_feed_error(self, exc: Exception) -> None:
         with self._lock:
             self._feed_in_flight = False
-        self.status_label.setText(f"Feed failed: {exc}")
+        self.status_label.setText(tr("Feed failed: {error}", error=exc))
 
     def _show_timings(self, data: dict[str, Any]) -> None:
         proc_ms = data.get("image_proc_ms")
@@ -675,7 +678,7 @@ class TrainPage(QWidget):
 
     def _show_crop(self, frame: Any) -> None:
         if not isinstance(frame, np.ndarray) or frame.size == 0:
-            self.crop_label.setText(NO_CROP_TEXT)
+            self.crop_label.setText(tr(NO_CROP_TEXT))
             return
         pixmap = QPixmap.fromImage(self._win.frame_to_image(frame))
         self.crop_label.setPixmap(
@@ -691,7 +694,7 @@ class TrainPage(QWidget):
     def save_clicked(self) -> None:
         label = self.label_combo.currentText().strip()
         if not label:
-            self._win.notify("Missing label", "Pick or type a classification label.")
+            self._win.notify(tr("Missing label"), tr("Pick or type a classification label."))
             return
         # Save-and-feed mirrors the counts-list click, so typing a brand-new
         # label keeps the rapid-labelling loop going.
@@ -702,7 +705,7 @@ class TrainPage(QWidget):
         if not label:
             return
         if self._last_cropped is None:
-            self.status_label.setText("Nothing to label yet — click Feed first.")
+            self.status_label.setText(tr("Nothing to label yet — click Feed first."))
             return
         self.label_combo.setCurrentText(str(label))
         self.save_current(str(label), auto_feed_next=True)
@@ -711,26 +714,26 @@ class TrainPage(QWidget):
         """Write the captured crop under `label` and refresh the counts."""
         model = self.active_model()
         if model is None:
-            self._win.notify("Pick a model first", "Activate a model on the Models page.")
+            self._win.notify(tr("Pick a model first"), tr("Activate a model on the Models page."))
             return None
         if self._last_cropped is None:
-            self._win.notify("Capture first", "Click Feed before saving.")
+            self._win.notify(tr("Capture first"), tr("Click Feed before saving."))
             return None
         try:
             dest = save_training_image(self._last_cropped, paths.model_images_dir(model.id), label)
         except Exception as exc:
-            self._win.notify("Save failed", str(exc))
+            self._win.notify(tr("Save failed"), known(str(exc)))
             return None
         self._sync_undo_model(model)
         self._undo_history.append(UndoEntry(label, frozenset({dest})))
         # A brand-new label becomes a model headstamp, so the field, the counts
         # and the Sort grid stay in step with what is on disk.
         self.config.add_headstamp(label)
-        self.bus.post("status", f"Saved {dest.name}")
-        self.status_label.setText(f"Saved as {label}.")
+        self.bus.post("status", tr("Saved {file}", file=dest.name))
+        self.status_label.setText(tr("Saved as {label}.", label=label))
         # Dropped so a second Save can't write the same case twice.
         self._last_cropped = None
-        self.crop_label.setText(NO_CROP_TEXT)
+        self.crop_label.setText(tr(NO_CROP_TEXT))
         self.prediction_label.setText("")
         self.refresh()
         if auto_feed_next:
@@ -761,7 +764,7 @@ class TrainPage(QWidget):
             self._update_buttons(model)
             return
         if self.training_manager.is_running:
-            self.status_label.setText(UNDO_TRAINING_TEXT)
+            self.status_label.setText(tr(UNDO_TRAINING_TEXT))
             self._update_buttons(model)
             return
         entry = self._undo_history.pop()
@@ -770,18 +773,20 @@ class TrainPage(QWidget):
         if failed:
             # Back on top, minus whatever did go, so the next click retries it.
             self._undo_history.append(UndoEntry(entry.label, failed))
-            message = f"Couldn't undo {entry.label}: the image could not be deleted."
+            message = tr("Couldn't undo {label}: the image could not be deleted.", label=entry.label)
         elif existed:
-            message = f"Undid the save as {entry.label}."
+            message = tr("Undid the save as {label}.", label=entry.label)
         else:
-            message = f"Nothing to delete for {entry.label}: that image was already gone."
+            message = tr("Nothing to delete for {label}: that image was already gone.", label=entry.label)
         self.refresh()
         self.status_label.setText(message)
         # The page's own line is overwritten by the next feed; this one is kept.
         self.bus.post("status/error" if failed else "status", message)
         if failed:
             names = "\n".join(sorted(path.name for path in failed))
-            self._win.notify("Undo failed", f"Could not delete:\n\n{names}\n\nClick Undo to try again.")
+            self._win.notify(
+                tr("Undo failed"), tr("Could not delete:\n\n{names}\n\nClick Undo to try again.", names=names)
+            )
 
     # ----- training -----------------------------------------------------------
 
@@ -801,20 +806,20 @@ class TrainPage(QWidget):
         """Preflight, gate on torch, then hand the job to the manager."""
         model = self.active_model()
         if model is None:
-            self._win.notify("Pick a model first", "Activate a model on the Models page.")
+            self._win.notify(tr("Pick a model first"), tr("Activate a model on the Models page."))
             return
         if not is_trainable(model):
             # The activity is hidden for these, so reaching here means the
             # active model changed while the page was open. Refuse rather than
             # fork someone else's model.
-            self._win.notify("Community model", FOREIGN_MODEL_TEXT.format(name=model.name))
+            self._win.notify(tr("Community model"), tr(FOREIGN_MODEL_TEXT, name=model.name))
             return
         if self.training_manager.is_running:
-            self._win.notify("Training in progress", "Cancel the current run first.")
+            self._win.notify(tr("Training in progress"), tr("Cancel the current run first."))
             return
         image_dir = paths.model_images_dir(model.id)
         if not image_dir.exists() or not any(image_dir.iterdir()):
-            self._win.notify("No images", "Save at least one training image first.")
+            self._win.notify(tr("No images"), tr("Save at least one training image first."))
             return
         # Torch is ~2 GB and isn't in the base venv; training is the one thing
         # on this page that genuinely can't proceed without it.
@@ -826,7 +831,7 @@ class TrainPage(QWidget):
             if not ensure_torch(self.start_training, **kwargs):
                 return
         elif not local_inference.is_installed():
-            self._win.notify("PyTorch required", "Training needs PyTorch, which isn't installed yet.")
+            self._win.notify(tr("PyTorch required"), tr("Training needs PyTorch, which isn't installed yet."))
             return
 
         paths.ensure_model_subtree(model.id)
@@ -847,7 +852,7 @@ class TrainPage(QWidget):
                 script=self.training_script,
             )
         except Exception as exc:
-            self._win.notify("Spawn failed", str(exc))
+            self._win.notify(tr("Spawn failed"), known(str(exc)))
             self.progress_dialog.finished_run = True
             self.progress_dialog.close()
             self.progress_dialog = None
@@ -856,7 +861,7 @@ class TrainPage(QWidget):
         self.models.update(model)
         self._pending_output = (model.id, str(output))
         self._update_buttons(model)
-        self._win.set_status(f"Training '{model.name}'…")
+        self._win.set_status(tr("Training '{name}'…", name=model.name))
 
     def _on_progress_closed(self, payload: dict[str, Any] | None) -> None:
         """Adopt the checkpoint the run produced, if it produced one."""

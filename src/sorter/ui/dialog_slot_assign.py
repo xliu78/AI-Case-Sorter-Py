@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
 )
 
 from .formatting import escape_mnemonic
+from .i18n import tr
 from .name_filter import matching
 
 CATCH_ALL_HINT = "Anything we can't classify or that isn't mapped to a slot ends up here."
@@ -71,7 +72,7 @@ class SlotAssignDialog(QDialog):
         # (kind, name) -> RANK_*, frozen by _resort() so a tick doesn't reorder.
         self._rank: dict[tuple[str, str], int] = {}
 
-        self.setWindowTitle("Catch-All" if self.slot == 0 else f"Slot #{self.slot}")
+        self.setWindowTitle(tr("Catch-All") if self.slot == 0 else tr("Slot #{slot}", slot=self.slot))
         self.setMinimumWidth(380)
         column = QVBoxLayout(self)
 
@@ -81,7 +82,7 @@ class SlotAssignDialog(QDialog):
         column.addWidget(self.hint_label)
 
         self.filter_edit = QLineEdit(self)
-        self.filter_edit.setPlaceholderText("Filter headstamps…")
+        self.filter_edit.setPlaceholderText(tr("Filter headstamps…"))
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(lambda _text: self.refresh(resort=True))
         self.filter_edit.returnPressed.connect(self._toggle_single_match)
@@ -119,11 +120,11 @@ class SlotAssignDialog(QDialog):
         headstamps = sorted(self.config.headstamps_with_parents(), key=lambda h: h["name"].casefold())
 
         if self.slot == 0:
-            self.hint_label.setText(CATCH_ALL_HINT)
+            self.hint_label.setText(tr(CATCH_ALL_HINT))
             for entry in matching(headstamps, needle):
                 self._add_row(entry["name"], checked=False, enabled=False)
         elif self.config.run_package_mode:
-            self.hint_label.setText(PACKAGE_HINT)
+            self.hint_label.setText(tr(PACKAGE_HINT))
             slot_map = self.config.package_slot_map()
             for entry in self._ordered("headstamp", matching(headstamps, needle)):
                 name = entry["name"]
@@ -131,16 +132,18 @@ class SlotAssignDialog(QDialog):
                 self._add_row(
                     name,
                     checked=name in slot_map.get(self.slot, []),
-                    hint="in " + ", ".join(f"slot #{s}" for s in others) if others else "",
+                    hint=tr("in {slots}", slots=", ".join(tr("slot #{slot}", slot=s) for s in others))
+                    if others
+                    else "",
                     on_toggle=lambda checked, n=name: self._toggle_package(n, checked),
                 )
         else:
             parents = self.config.parents_with_slots()
             if parents and self.config.use_parent_classifications:
-                self.hint_label.setText(PARENT_HINT)
+                self.hint_label.setText(tr(PARENT_HINT))
                 self._render_parent_mode(parents, headstamps, needle)
             else:
-                self.hint_label.setText(STANDARD_HINT)
+                self.hint_label.setText(tr(STANDARD_HINT))
                 self._render_standard(headstamps, needle)
 
         self._rows.addStretch(1)
@@ -201,7 +204,7 @@ class SlotAssignDialog(QDialog):
         self._add_row(
             name,
             checked=assigned == self.slot,
-            hint=f"in slot #{elsewhere}" if elsewhere else "",
+            hint=tr("in {slots}", slots=tr("slot #{slot}", slot=elsewhere)) if elsewhere else "",
             on_toggle=on_toggle,
         )
 

@@ -65,6 +65,7 @@ from ..data.repository import (
 )
 from . import formatting
 from .dialog_model_editor import ModelEditorDialog
+from .i18n import known, tr
 from .message_log import ERROR
 
 FILTER_TYPE_ALL = "All"
@@ -206,7 +207,7 @@ class ModelsPage(QWidget):
         column.setSpacing(8)
         column.addLayout(self._build_filter_bar())
         column.addWidget(self._build_table(), 1)
-        self.hint_label = QLabel(SELECT_HINT, self)
+        self.hint_label = QLabel(tr(SELECT_HINT), self)
         self.hint_label.setObjectName("rowHint")
         self.hint_label.setWordWrap(True)
         column.addWidget(self.hint_label)
@@ -218,20 +219,21 @@ class ModelsPage(QWidget):
 
     def _build_filter_bar(self) -> QHBoxLayout:
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("Cartridge", self))
+        bar.addWidget(QLabel(tr("Cartridge"), self))
         self.cartridge_combo = QComboBox(self)
         self.cartridge_combo.setMinimumWidth(140)
         self.cartridge_combo.currentIndexChanged.connect(lambda _i: self.refresh())
         bar.addWidget(self.cartridge_combo)
 
-        bar.addWidget(QLabel("Type", self))
+        bar.addWidget(QLabel(tr("Type"), self))
         self.type_combo = QComboBox(self)
-        self.type_combo.addItems(list(TYPE_FILTERS))
+        for name in TYPE_FILTERS:
+            self.type_combo.addItem(tr(name), name)
         self.type_combo.currentIndexChanged.connect(lambda _i: self.refresh())
         bar.addWidget(self.type_combo)
 
         self.search_edit = QLineEdit(self)
-        self.search_edit.setPlaceholderText("Search models")
+        self.search_edit.setPlaceholderText(tr("Search models"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(lambda _t: self.refresh())
         bar.addWidget(self.search_edit, 1)
@@ -241,7 +243,7 @@ class ModelsPage(QWidget):
             ("New model", self.new_model),
             ("Import…", self.import_archive),
         ):
-            button = QPushButton(text, self)
+            button = QPushButton(tr(text), self)
             button.clicked.connect(handler)
             bar.addWidget(button)
         return bar
@@ -250,7 +252,7 @@ class ModelsPage(QWidget):
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("modelTable")
         self.tree.setColumnCount(len(COLUMNS))
-        self.tree.setHeaderLabels(list(COLUMNS))
+        self.tree.setHeaderLabels([tr(name) for name in COLUMNS])
         self.tree.setRootIsDecorated(False)
         self.tree.setAlternatingRowColors(False)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -370,7 +372,7 @@ class ModelsPage(QWidget):
             ("Export…", "", self.export_selected),
             ("Activate", "action", self.activate_selected),
         ):
-            button = QPushButton(text, self)
+            button = QPushButton(tr(text), self)
             if object_name:
                 button.setObjectName(object_name)
             button.clicked.connect(handler)
@@ -434,26 +436,31 @@ class ModelsPage(QWidget):
             self._announce_active(active_id)
 
     def _refresh_cartridge_filter(self) -> None:
+        # Keyed on the item data: "All" is shown translated, a cartridge never is.
         names = [FILTER_TYPE_ALL] + [c.name for c in self.cartridges.list()]
-        if [self.cartridge_combo.itemText(i) for i in range(self.cartridge_combo.count())] == names:
+        if [self.cartridge_combo.itemData(i) for i in range(self.cartridge_combo.count())] == names:
             return
-        current = self.cartridge_combo.currentText() or FILTER_TYPE_ALL
+        current = self.cartridge_combo.currentData() or FILTER_TYPE_ALL
         blocked = self.cartridge_combo.blockSignals(True)
         self.cartridge_combo.clear()
-        self.cartridge_combo.addItems(names)
-        self.cartridge_combo.setCurrentText(current if current in names else FILTER_TYPE_ALL)
+        for index, name in enumerate(names):
+            self.cartridge_combo.addItem(tr(name) if index == 0 else name, name)
+        self.cartridge_combo.setCurrentIndex(names.index(current) if current in names else 0)
         self.cartridge_combo.blockSignals(blocked)
 
     def _show_ai_row(self) -> bool:
         """AI Config isn't Standard/Community/ReadOnly, so it only shows under "All"."""
-        if self.type_combo.currentText() != FILTER_TYPE_ALL:
+        if self.type_combo.currentData() != FILTER_TYPE_ALL:
             return False
         search = self.search_edit.text().strip().lower()
-        return not search or "ai" in search or "config" in search
+        if not search or "ai" in search or "config" in search:
+            return True
+        shown = tr(AI_CONFIG_NAME)
+        return shown != AI_CONFIG_NAME and search in shown.lower()
 
     def _filtered(self, models: list[Model], cart_by_id: dict[int, str]) -> list[Model]:
-        cart_filter = self.cartridge_combo.currentText() or FILTER_TYPE_ALL
-        type_filter = self.type_combo.currentText()
+        cart_filter = self.cartridge_combo.currentData() or FILTER_TYPE_ALL
+        type_filter = self.type_combo.currentData()
         search = self.search_edit.text().strip().lower()
 
         def match_type(model: Model) -> bool:
@@ -482,7 +489,8 @@ class ModelsPage(QWidget):
     ) -> QTreeWidgetItem:
         item = _SortableItem(values, sort_values, model_id)
         self.tree.addTopLevelItem(item)
-        if values[ACTIVE_COLUMN] == ACTIVE_MARK:
+        if sort_values[ACTIVE_COLUMN] == ACTIVE_MARK:
+            item.setData(ACTIVE_COLUMN, Qt.ItemDataRole.UserRole, True)
             item.setForeground(ACTIVE_COLUMN, self._active_brush())
         self._rows.append((model_id, model))
         return item
@@ -501,12 +509,21 @@ class ModelsPage(QWidget):
         brush = self._active_brush()
         for index in range(self.tree.topLevelItemCount()):
             item = self.tree.topLevelItem(index)
-            if item is not None and item.text(ACTIVE_COLUMN) == ACTIVE_MARK:
+            if item is not None and item.data(ACTIVE_COLUMN, Qt.ItemDataRole.UserRole):
                 item.setForeground(ACTIVE_COLUMN, brush)
 
     def _add_ai_row(self, active: bool) -> None:
         item = self._add_row(
-            [AI_CONFIG_NAME, ACTIVE_MARK if active else "", EMPTY_VALUE, "AI Config", "HTTP", "", "", ""],
+            [
+                tr(AI_CONFIG_NAME),
+                tr(ACTIVE_MARK) if active else "",
+                EMPTY_VALUE,
+                tr("AI Config"),
+                "HTTP",
+                "",
+                "",
+                "",
+            ],
             # Typed to match each column's real-row sort values (str.casefold
             # or int) — irrelevant to where this row ends up, since `_pin_ai_row`
             # always pulls it back to index 0 after any sort, but a mismatched
@@ -527,7 +544,7 @@ class ModelsPage(QWidget):
         # On every cell, not just the name: what this row does belongs to the
         # row, so the bottom line is left to say what only it can (JL).
         for index in range(len(COLUMNS)):
-            item.setToolTip(index, AI_CONFIG_HINT)
+            item.setToolTip(index, tr(AI_CONFIG_HINT))
 
     def _add_model_row(
         self,
@@ -543,12 +560,12 @@ class ModelsPage(QWidget):
         self._add_row(
             [
                 model.name,
-                ACTIVE_MARK if active else "",
+                tr(ACTIVE_MARK) if active else "",
                 cartridge_name,
-                describe_type(model),
+                tr(describe_type(model)),
                 model_mode_label(model.model_mode),
                 str(image_count),
-                trained,
+                tr(trained),
                 formatting.format_datetime(model.last_training_date),
             ],
             [
@@ -620,12 +637,12 @@ class ModelsPage(QWidget):
         # line below the table is kept for what a row can't carry — the
         # foreign-model notice.
         if is_ai_row:
-            return SELECT_HINT
+            return tr(SELECT_HINT)
         if model is None:
-            return SELECT_HINT
+            return tr(SELECT_HINT)
         if not is_trainable(model):
-            return FOREIGN_NOTICE
-        return SELECT_HINT
+            return tr(FOREIGN_NOTICE)
+        return tr(SELECT_HINT)
 
     # ----- activation ---------------------------------------------------------
 
@@ -660,38 +677,40 @@ class ModelsPage(QWidget):
 
     def _announce_active(self, active_id: int | None) -> None:
         if active_id is None:
-            self._win.set_status("Active mode: AI Config.")
+            self._win.set_status(tr("Active mode: AI Config."))
             return
         model = self.models.get(active_id)
         if model is not None:
-            self._win.set_status(f"Active model: {model.name} ({model_mode_label(model.model_mode)}).")
+            self._win.set_status(
+                tr("Active model: {name} ({mode}).", name=model.name, mode=model_mode_label(model.model_mode))
+            )
 
     # ----- create / edit / delete ---------------------------------------------
 
     def new_cartridge(self) -> None:
-        name = (self.ask_text("New cartridge", "Cartridge name:") or "").strip()
+        name = (self.ask_text(tr("New cartridge"), tr("Cartridge name:")) or "").strip()
         if not name:
             return
         if self.cartridges.find_by_name(name) is not None:
-            self._win.notify("Duplicate", f"Cartridge '{name}' already exists.")
+            self._win.notify(tr("Duplicate"), tr("Cartridge '{name}' already exists.", name=name))
             return
         try:
             with self.db.transaction():
                 self.cartridges.create(name)
         except Exception as exc:
-            self._win.notify("Failed", str(exc))
+            self._win.notify(tr("Failed"), known(str(exc)))
             return
         self.refresh()
-        self._win.set_status(f"Added cartridge '{name}'.")
+        self._win.set_status(tr("Added cartridge '{name}'.", name=name))
 
     def new_model(self) -> None:
         if not self.cartridges.list():
-            self._win.notify("Add a cartridge first", "Create a cartridge before creating a model.")
+            self._win.notify(tr("Add a cartridge first"), tr("Create a cartridge before creating a model."))
             return
         dialog = ModelEditorDialog(self.db, parent=self)
         if dialog.exec():
             self.refresh()
-            self._win.set_status("Model created.")
+            self._win.set_status(tr("Model created."))
 
     def edit_selected(self) -> None:
         model = self.selected_model()
@@ -702,7 +721,7 @@ class ModelsPage(QWidget):
         dialog = ModelEditorDialog(self.db, existing=model, parent=self)
         if dialog.exec():
             self.refresh()
-            self._win.set_status(f"Saved '{model.name}'.")
+            self._win.set_status(tr("Saved '{name}'.", name=model.name))
 
     def headstamps_selected(self) -> None:
         model = self.selected_model()
@@ -729,8 +748,8 @@ class ModelsPage(QWidget):
 
     def _delete(self, model: Model) -> None:
         if not self.confirm(
-            "Confirm delete",
-            f"Delete model '{model.name}' and all associated headstamps and training images?",
+            tr("Confirm delete"),
+            tr("Delete model '{name}' and all associated headstamps and training images?", name=model.name),
         ):
             return
         try:
@@ -739,22 +758,22 @@ class ModelsPage(QWidget):
         except ValueError as exc:
             # The repo owns the rules (last model in a cartridge, active model);
             # this only reports them.
-            self._win.notify("Cannot delete", str(exc))
+            self._win.notify(tr("Cannot delete"), known(str(exc)))
             return
         # The whole `<model_id>` subtree goes: images, feedback_images, checkpoint.
         directory = paths.model_dir(model.id)
         if directory.exists():
             self._win.run_worker(lambda: shutil.rmtree(directory, ignore_errors=True))
         self.refresh()
-        self._win.set_status(f"Deleted '{model.name}'.")
+        self._win.set_status(tr("Deleted '{name}'.", name=model.name))
 
     # ----- import / export ----------------------------------------------------
 
     def import_archive(self) -> None:
-        raw = self.ask_open_path("Import model archive")
+        raw = self.ask_open_path(tr("Import model archive"))
         if not raw:
             return
-        if not self.confirm(IMPORT_SECURITY_TITLE, IMPORT_SECURITY_TEXT):
+        if not self.confirm(tr(IMPORT_SECURITY_TITLE), tr(IMPORT_SECURITY_TEXT)):
             return
         zip_path = str(raw)
         try:
@@ -772,20 +791,24 @@ class ModelsPage(QWidget):
             update_existing = choice == "update"
 
         self._set_busy(True)
-        self._win.set_status("Importing model archive…")
+        self._win.set_status(tr("Importing model archive…"))
         self._win.run_worker(
             lambda: import_model(zip_path, db=self.db, update_existing=update_existing),
             on_done=lambda result: self._on_imported(result, target if update_existing else None),
-            on_error=lambda exc: self._fail("Import failed", exc),
+            on_error=lambda exc: self._fail(tr("Import failed"), exc),
         )
 
     def _on_imported(self, result: tuple[int, int], target: Model | None) -> None:
         self._set_busy(False)
         _cartridge_id, model_id = result
-        message = f'Updated "{target.name}".' if target is not None else f"Imported model #{model_id}."
+        message = (
+            tr('Updated "{name}".', name=target.name)
+            if target is not None
+            else tr("Imported model #{number}.", number=model_id)
+        )
         self.refresh()
         self._win.set_status(message)
-        self._win.notify("Import complete", message)
+        self._win.notify(tr("Import complete"), message)
 
     def export_selected(self) -> None:
         model = self.selected_model()
@@ -794,7 +817,7 @@ class ModelsPage(QWidget):
         cartridge = self.cartridges.get(model.cartridge_id)
         if cartridge is None:
             return
-        raw = self.ask_save_path("Export model", f"{model.name}.zip".replace(" ", "_"))
+        raw = self.ask_save_path(tr("Export model"), f"{model.name}.zip".replace(" ", "_"))
         if not raw:
             return
         dest = str(raw)
@@ -806,7 +829,7 @@ class ModelsPage(QWidget):
         cartridge_name = cartridge.name
 
         self._set_busy(True)
-        self._win.set_status(f"Exporting '{model.name}'…")
+        self._win.set_status(tr("Exporting '{name}'…", name=model.name))
         self._win.run_worker(
             lambda: export_model(
                 dest,
@@ -818,18 +841,18 @@ class ModelsPage(QWidget):
                 images_dir=images_dir,
             ),
             on_done=self._on_exported,
-            on_error=lambda exc: self._fail("Export failed", exc),
+            on_error=lambda exc: self._fail(tr("Export failed"), exc),
         )
 
     def _on_exported(self, written: Any) -> None:
         self._set_busy(False)
-        self._win.set_status(f"Wrote {written}")
-        self._win.notify("Export complete", f"Wrote {written}")
+        self._win.set_status(tr("Wrote {path}", path=written))
+        self._win.notify(tr("Export complete"), tr("Wrote {path}", path=written))
 
     def _fail(self, title: str, exc: Exception) -> None:
         self._set_busy(False)
-        self._win.set_status(f"{title}: {exc}", level=ERROR)
-        self._win.notify(title, str(exc))
+        self._win.set_status(tr("{title}: {error}", title=title, error=exc), level=ERROR)
+        self._win.notify(title, known(str(exc)))
 
     def _set_busy(self, busy: bool) -> None:
         """One archive at a time — both directions rewrite the same tree."""
@@ -846,11 +869,11 @@ class ModelsPage(QWidget):
         return text if ok else None
 
     def _ask_open_path(self, title: str) -> str | None:
-        path, _filter = QFileDialog.getOpenFileName(self, title, "", f"{ZIP_FILTER};;All files (*)")
+        path, _filter = QFileDialog.getOpenFileName(self, title, "", f"{tr(ZIP_FILTER)};;{tr('All files (*)')}")
         return path or None
 
     def _ask_save_path(self, title: str, default_name: str) -> str | None:
-        path, _filter = QFileDialog.getSaveFileName(self, title, default_name, ZIP_FILTER)
+        path, _filter = QFileDialog.getSaveFileName(self, title, default_name, tr(ZIP_FILTER))
         return path or None
 
     def _ask_import_choice(self, name: str) -> str:
@@ -860,15 +883,17 @@ class ModelsPage(QWidget):
         both, and a user comparing two versions of a community model needs it.
         """
         box = QMessageBox(self)
-        box.setWindowTitle(UPDATE_TITLE)
+        box.setWindowTitle(tr(UPDATE_TITLE))
         box.setIcon(QMessageBox.Icon.Question)
-        box.setText(f'This archive is a copy of "{name}", which is already installed.')
+        box.setText(tr('This archive is a copy of "{name}", which is already installed.', name=name))
         box.setInformativeText(
-            "Update it in place — its trained model is replaced, and its slot "
-            "assignments and sorting templates are kept — or import a separate copy."
+            tr(
+                "Update it in place — its trained model is replaced, and its slot "
+                "assignments and sorting templates are kept — or import a separate copy."
+            )
         )
-        update = box.addButton("Update installed", QMessageBox.ButtonRole.AcceptRole)
-        copy = box.addButton("Import as copy", QMessageBox.ButtonRole.ActionRole)
+        update = box.addButton(tr("Update installed"), QMessageBox.ButtonRole.AcceptRole)
+        copy = box.addButton(tr("Import as copy"), QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.exec()
         clicked = box.clickedButton()

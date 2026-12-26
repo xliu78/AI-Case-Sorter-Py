@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..hardware.camera import Camera, camera_names, list_cameras_with_metadata
+from .i18n import tr
 from .message_log import ERROR
 
 PREVIEW_INITIAL_TEXT = "No frame"
@@ -36,7 +37,7 @@ def _format_camera_choice(cam: dict[str, Any]) -> str:
     """Just the name: the list position is not the device index, and showing
     a "(0)" next to a status line reading "device 4" only ever misled (JL).
     The real index rides in the item's data."""
-    return cam.get("name") or f"Camera {cam['index']}"
+    return cam.get("name") or tr("Camera {index}", index=cam["index"])
 
 
 def _format_resolution(wh: tuple[int, int]) -> str:
@@ -60,14 +61,14 @@ class CameraSection(QWidget):
         self.device_combo.setMaximumWidth(320)
         self.resolution_combo = QComboBox(self)
         self.resolution_combo.setMaximumWidth(200)
-        form.addRow("Camera", self.device_combo)
-        form.addRow("Resolution", self.resolution_combo)
+        form.addRow(tr("Camera"), self.device_combo)
+        form.addRow(tr("Resolution"), self.resolution_combo)
         column.addLayout(form)
 
         buttons = QHBoxLayout()
-        self.detect_button = QPushButton("Detect / refresh", self)
+        self.detect_button = QPushButton(tr("Detect / refresh"), self)
         self.detect_button.clicked.connect(self.detect_devices)
-        self.apply_button = QPushButton("Apply", self)
+        self.apply_button = QPushButton(tr("Apply"), self)
         self.apply_button.setObjectName("action")
         self.apply_button.clicked.connect(self.apply_camera)
         buttons.addWidget(self.detect_button)
@@ -85,7 +86,7 @@ class CameraSection(QWidget):
         # Live feed, so Apply isn't blind. Ignored size
         # policy + tiny minimum: the scaled pixmap must not drive the layout
         # (the Sort-preview window-growth bug, same fix).
-        self.preview_label = QLabel(PREVIEW_INITIAL_TEXT, self)
+        self.preview_label = QLabel(tr(PREVIEW_INITIAL_TEXT), self)
         self.preview_label.setObjectName("cropPanel")
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -108,8 +109,8 @@ class CameraSection(QWidget):
         if frame is None:
             # Nothing has ever been grabbed off this device — say what to do
             # about it instead of leaving an empty panel (JL).
-            if self.preview_label.text() != NO_FEED_TEXT:
-                self.preview_label.setText(NO_FEED_TEXT)
+            if self.preview_label.text() != tr(NO_FEED_TEXT):
+                self.preview_label.setText(tr(NO_FEED_TEXT))
             return
         pixmap = QPixmap.fromImage(self._win.frame_to_image(frame))
         self.preview_label.setPixmap(
@@ -130,10 +131,10 @@ class CameraSection(QWidget):
             entries = [{"index": idx, "name": name, "resolutions": []} for idx, name in sorted(names.items())]
         else:
             idx = int(cam_cfg.get("device_index", 0))
-            entries = [{"index": idx, "name": f"Camera {idx}", "resolutions": []}]
+            entries = [{"index": idx, "name": tr("Camera {index}", index=idx), "resolutions": []}]
         self._detected = entries
         self._fill_device_combo(select_index=int(cam_cfg.get("device_index", 0)))
-        self.status_label.setText("Click Detect / refresh to probe supported resolutions.")
+        self.status_label.setText(tr("Click Detect / refresh to probe supported resolutions."))
 
     def _fill_device_combo(self, *, select_index: int) -> None:
         self.device_combo.blockSignals(True)
@@ -176,7 +177,7 @@ class CameraSection(QWidget):
 
     def detect_devices(self) -> None:
         self.detect_button.setEnabled(False)
-        self.status_label.setText("Detecting cameras… (opens each device)")
+        self.status_label.setText(tr("Detecting cameras… (opens each device)"))
         self._win.run_worker(
             list_cameras_with_metadata,
             on_done=self._on_detect_done,
@@ -186,17 +187,19 @@ class CameraSection(QWidget):
     def _on_detect_done(self, cameras: list[dict[str, Any]]) -> None:
         self.detect_button.setEnabled(True)
         if not cameras:
-            self.status_label.setText("No cameras detected.")
+            self.status_label.setText(tr("No cameras detected."))
             return
         self._detected = cameras
         self._fill_device_combo(select_index=int(self._win.config.camera.get("device_index", 0)))
         cam = self.device_combo.currentData()
         chosen_name = cam.get("name", "?") if cam else "?"
-        self.status_label.setText(f"Detected {len(cameras)} camera(s). Selected {chosen_name}.")
+        self.status_label.setText(
+            tr("Detected {count} camera(s). Selected {name}.", count=len(cameras), name=chosen_name)
+        )
 
     def _on_detect_error(self, exc: Exception) -> None:
         self.detect_button.setEnabled(True)
-        self.status_label.setText(f"Detect failed: {exc}")
+        self.status_label.setText(tr("Detect failed: {error}", error=exc))
 
     # ----- apply -------------------------------------------------------------
 
@@ -204,7 +207,7 @@ class CameraSection(QWidget):
         """Swap the live camera in place — mirrors ``ui.app.MainWindow.restart_camera``."""
         cam = self.device_combo.currentData()
         if cam is None:
-            self._win.set_status("No camera selected.")
+            self._win.set_status(tr("No camera selected."))
             return
         wh = self.resolution_combo.currentData()
         cam_cfg = self._win.config.camera
@@ -228,17 +231,32 @@ class CameraSection(QWidget):
 
         if started:
             self._win._set_camera_indicator(
-                f"Camera: connected ({new_camera.width}x{new_camera.height})", connected=True
+                tr("Camera: connected ({width}x{height})", width=new_camera.width, height=new_camera.height),
+                connected=True,
             )
-            self._win.set_status(f"Using {cam.get('name', '?')} @ {new_camera.width}x{new_camera.height}.")
+            self._win.set_status(
+                tr(
+                    "Using {name} @ {width}x{height}.",
+                    name=cam.get("name", "?"),
+                    width=new_camera.width,
+                    height=new_camera.height,
+                )
+            )
         else:
-            self._win._set_camera_indicator("Camera: failed to start", connected=False)
-            self._win.set_status("Camera failed to start. Check the device index.", level=ERROR)
+            self._win._set_camera_indicator(tr("Camera: failed to start"), connected=False)
+            self._win.set_status(tr("Camera failed to start. Check the device index."), level=ERROR)
         self._refresh_current_label()
 
     def _refresh_current_label(self) -> None:
         cam = self._win.camera
-        self.current_label.setText(f"Current: device {cam.device_index} @ {cam.width}x{cam.height}")
+        self.current_label.setText(
+            tr(
+                "Current: device {index} @ {width}x{height}",
+                index=cam.device_index,
+                width=cam.width,
+                height=cam.height,
+            )
+        )
 
 
 def build_camera_section(win: Any) -> CameraSection:

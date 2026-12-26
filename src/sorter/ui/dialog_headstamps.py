@@ -64,6 +64,7 @@ from ..data import image_store
 from ..data.models import Headstamp, HeadstampParent
 from ..data.repository import HeadstampParentRepo, HeadstampRepo, ModelRepo, SettingsRepo
 from ..paths import model_images_dir
+from .i18n import known, tr
 
 # A headstamp name becomes a filename prefix, and `__` is the field separator.
 INVALID_NAME_CHARS = re.compile(r"""[#<>:'"/\\|*?,]""")
@@ -149,7 +150,7 @@ class HeadstampManagerDialog(QDialog):
         self.images_dir = Path(images_dir) if images_dir is not None else model_images_dir(self.model_id)
 
         model = ModelRepo(self.db).get(self.model_id)
-        self.setWindowTitle(f"Headstamps — {model.name}" if model is not None else "Headstamps")
+        self.setWindowTitle(tr("Headstamps — {name}", name=model.name) if model is not None else tr("Headstamps"))
         self.resize(820, 520)
 
         # Staged parent assignments: headstamp id -> parent id | None. Written
@@ -190,17 +191,17 @@ class HeadstampManagerDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        self.save_button = QPushButton("Save", self)
+        self.save_button = QPushButton(tr("Save"), self)
         self.save_button.setObjectName("action")
         self.save_button.clicked.connect(self.save)
-        self.close_button = QPushButton("Close", self)
+        self.close_button = QPushButton(tr("Close"), self)
         self.close_button.clicked.connect(self.reject)
         buttons.addWidget(self.save_button)
         buttons.addWidget(self.close_button)
         column.addLayout(buttons)
 
     def _build_parents_group(self) -> QGroupBox:
-        box = QGroupBox("Parents", self)
+        box = QGroupBox(tr("Parents"), self)
         column = QVBoxLayout(box)
 
         self.parent_list = QListWidget(box)
@@ -209,37 +210,37 @@ class HeadstampManagerDialog(QDialog):
 
         add_row = QHBoxLayout()
         self.parent_edit = QLineEdit(box)
-        self.parent_edit.setPlaceholderText("New parent")
+        self.parent_edit.setPlaceholderText(tr("New parent"))
         self.parent_edit.returnPressed.connect(self.add_parent)
-        self.parent_add_button = QPushButton("Add", box)
+        self.parent_add_button = QPushButton(tr("Add"), box)
         self.parent_add_button.clicked.connect(self.add_parent)
         add_row.addWidget(self.parent_edit, 1)
         add_row.addWidget(self.parent_add_button)
         column.addLayout(add_row)
 
         edit_row = QHBoxLayout()
-        self.parent_rename_button = QPushButton("Rename…", box)
+        self.parent_rename_button = QPushButton(tr("Rename…"), box)
         self.parent_rename_button.clicked.connect(self.rename_parent)
-        self.parent_delete_button = QPushButton("Delete", box)
+        self.parent_delete_button = QPushButton(tr("Delete"), box)
         self.parent_delete_button.setObjectName("danger")
         self.parent_delete_button.clicked.connect(self.delete_parent)
         edit_row.addWidget(self.parent_rename_button)
         edit_row.addWidget(self.parent_delete_button)
         column.addLayout(edit_row)
 
-        self.suggest_button = QPushButton("Auto-suggest parents", box)
+        self.suggest_button = QPushButton(tr("Auto-suggest parents"), box)
         self.suggest_button.clicked.connect(self.auto_suggest)
         column.addWidget(self.suggest_button)
         return box
 
     def _build_headstamps_group(self) -> QGroupBox:
-        box = QGroupBox("Headstamps", self)
+        box = QGroupBox(tr("Headstamps"), self)
         column = QVBoxLayout(box)
 
         self.tree = QTreeWidget(box)
         self.tree.setObjectName("headstampTable")
         self.tree.setColumnCount(len(COLUMNS))
-        self.tree.setHeaderLabels(list(COLUMNS))
+        self.tree.setHeaderLabels([tr(name) for name in COLUMNS])
         self.tree.setRootIsDecorated(False)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tree.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -251,11 +252,11 @@ class HeadstampManagerDialog(QDialog):
         column.addWidget(self.tree, 1)
 
         add_row = QHBoxLayout()
-        add_row.addWidget(QLabel("New", box))
+        add_row.addWidget(QLabel(tr("New"), box))
         self.name_edit = QLineEdit(box)
-        self.name_edit.setPlaceholderText("Headstamp name")
+        self.name_edit.setPlaceholderText(tr("Headstamp name"))
         self.name_edit.returnPressed.connect(self.add_headstamp)
-        self.add_button = QPushButton("Add headstamp", box)
+        self.add_button = QPushButton(tr("Add headstamp"), box)
         self.add_button.setObjectName("action")
         self.add_button.clicked.connect(self.add_headstamp)
         add_row.addWidget(self.name_edit, 1)
@@ -263,21 +264,21 @@ class HeadstampManagerDialog(QDialog):
         column.addLayout(add_row)
 
         action_row = QHBoxLayout()
-        self.rename_button = QPushButton("Rename…", box)
+        self.rename_button = QPushButton(tr("Rename…"), box)
         self.rename_button.clicked.connect(self.rename_headstamp)
-        self.delete_button = QPushButton("Delete", box)
+        self.delete_button = QPushButton(tr("Delete"), box)
         self.delete_button.setObjectName("danger")
         self.delete_button.clicked.connect(self.delete_headstamp)
         action_row.addWidget(self.rename_button)
         action_row.addWidget(self.delete_button)
         action_row.addSpacing(12)
-        action_row.addWidget(QLabel("Slot", box))
+        action_row.addWidget(QLabel(tr("Slot"), box))
         self.slot_spin = QSpinBox(box)
         self.slot_spin.setRange(0, int(self.config.serial.get("slot_quantity", 8)))
         self.slot_spin.valueChanged.connect(self._on_slot_changed)
         action_row.addWidget(self.slot_spin)
         action_row.addSpacing(12)
-        action_row.addWidget(QLabel("Parent", box))
+        action_row.addWidget(QLabel(tr("Parent"), box))
         self.parent_combo = QComboBox(box)
         self.parent_combo.setMinimumWidth(150)
         self.parent_combo.currentIndexChanged.connect(self._on_parent_changed)
@@ -285,7 +286,7 @@ class HeadstampManagerDialog(QDialog):
         action_row.addStretch(1)
         column.addLayout(action_row)
 
-        hint = QLabel(f"{PARENT_HINT}  {RENAME_HINT}", box)
+        hint = QLabel(f"{tr(PARENT_HINT)}  {tr(RENAME_HINT)}", box)
         hint.setObjectName("dialogHint")
         hint.setWordWrap(True)
         column.addWidget(hint)
@@ -312,8 +313,11 @@ class HeadstampManagerDialog(QDialog):
         if not cleaned:
             return None
         if cleaned != name and not self.confirm(
-            "Clean name",
-            f"The name contains invalid characters and will be changed to:\n\n{cleaned}\n\nContinue?",
+            tr("Clean name"),
+            tr(
+                "The name contains invalid characters and will be changed to:\n\n{cleaned}\n\nContinue?",
+                cleaned=cleaned,
+            ),
         ):
             return None
         return cleaned
@@ -348,7 +352,7 @@ class HeadstampManagerDialog(QDialog):
     def _refresh_parent_combo(self) -> None:
         self._syncing = True
         self.parent_combo.clear()
-        self.parent_combo.addItem(NONE_LABEL, None)
+        self.parent_combo.addItem(tr(NONE_LABEL), None)
         for parent in self._parents_cache:
             self.parent_combo.addItem(parent.name, parent.id)
         self._syncing = False
@@ -379,8 +383,8 @@ class HeadstampManagerDialog(QDialog):
         ]
 
     def _parent_cell(self, headstamp_id: int) -> str:
-        name = self._parent_name(self._assignments.get(headstamp_id)) or NONE_LABEL
-        return name + (SUGGESTED_MARK if headstamp_id in self._suggested else "")
+        name = self._parent_name(self._assignments.get(headstamp_id)) or tr(NONE_LABEL)
+        return name + (tr(SUGGESTED_MARK) if headstamp_id in self._suggested else "")
 
     def _parent_name(self, parent_id: int | None) -> str | None:
         if parent_id is None:
@@ -423,9 +427,12 @@ class HeadstampManagerDialog(QDialog):
 
     def _update_status(self) -> None:
         count = len(self._suggested)
-        self.status_label.setText(
-            f"{count} suggestion{'' if count == 1 else 's'} applied — review and Save" if count else ""
-        )
+        if not count:
+            self.status_label.setText("")
+        elif count == 1:
+            self.status_label.setText(tr("1 suggestion applied — review and Save"))
+        else:
+            self.status_label.setText(tr("{count} suggestions applied — review and Save", count=count))
 
     # ----- write-through helpers ----------------------------------------------
 
@@ -453,20 +460,20 @@ class HeadstampManagerDialog(QDialog):
             return
         existing = {h.name.casefold() for h in self.headstamps.list_for_model(self.model_id)}
         if name.casefold() in existing:
-            self.notify("Duplicate", "A headstamp with that name already exists.")
+            self.notify(tr("Duplicate"), tr("A headstamp with that name already exists."))
             return
         try:
             with self.db.transaction():
                 headstamp = self.headstamps.add(self.model_id, name)
         except Exception as exc:
-            self.notify("Add failed", str(exc))
+            self.notify(tr("Add failed"), known(str(exc)))
             return
         self._assignments[headstamp.id] = None
         self.name_edit.clear()
         self._announce()
         self._refresh_headstamps()
         self._select_headstamp(headstamp.id)
-        self.status_label.setText(f"Added '{name}'.")
+        self.status_label.setText(tr("Added '{name}'.", name=name))
 
     def _select_headstamp(self, headstamp_id: int) -> None:
         for index in range(self.tree.topLevelItemCount()):
@@ -480,12 +487,12 @@ class HeadstampManagerDialog(QDialog):
         headstamp = self.selected_headstamp()
         if headstamp is None:
             return
-        name = self._confirm_clean(self.ask_text("Rename headstamp", "New name:", headstamp.name))
+        name = self._confirm_clean(self.ask_text(tr("Rename headstamp"), tr("New name:"), headstamp.name))
         if not name or name == headstamp.name:
             return
         existing = {h.name.casefold(): h.id for h in self.headstamps.list_for_model(self.model_id)}
         if existing.get(name.casefold(), headstamp.id) != headstamp.id:
-            self.notify("Duplicate", "A headstamp with that name already exists.")
+            self.notify(tr("Duplicate"), tr("A headstamp with that name already exists."))
             return
         with self.db.transaction():
             self.headstamps.rename(headstamp.id, name)
@@ -495,14 +502,14 @@ class HeadstampManagerDialog(QDialog):
         self._sync_template()
         self._announce()
         self._refresh_headstamps()
-        self.status_label.setText(f"Renamed '{headstamp.name}' to '{name}' — renaming images…")
+        self.status_label.setText(tr("Renamed '{old}' to '{new}' — renaming images…", old=headstamp.name, new=name))
         self._start_image_rename(headstamp.name, name)
 
     def delete_headstamp(self) -> None:
         headstamp = self.selected_headstamp()
         if headstamp is None:
             return
-        if not self.confirm("Delete headstamp", f'Delete headstamp "{headstamp.name}"?'):
+        if not self.confirm(tr("Delete headstamp"), tr('Delete headstamp "{name}"?', name=headstamp.name)):
             return
         with self.db.transaction():
             self.headstamps.delete(headstamp.id)
@@ -512,7 +519,7 @@ class HeadstampManagerDialog(QDialog):
         self._announce()
         self._refresh_headstamps()
         self._update_status()
-        self.status_label.setText(f"Deleted '{headstamp.name}'. Its training images were left on disk.")
+        self.status_label.setText(tr("Deleted '{name}'. Its training images were left on disk.", name=headstamp.name))
 
     def _on_slot_changed(self, value: int) -> None:
         headstamp = self.selected_headstamp()
@@ -523,7 +530,11 @@ class HeadstampManagerDialog(QDialog):
         self._sync_template()
         self._announce()
         self._refresh_headstamps()
-        self.status_label.setText(f"'{headstamp.name}' → slot {value}." if value else f"'{headstamp.name}' unassigned.")
+        self.status_label.setText(
+            tr("'{name}' → slot {value}.", name=headstamp.name, value=value)
+            if value
+            else tr("'{name}' unassigned.", name=headstamp.name)
+        )
 
     # ----- training-image renames (worker thread) -----------------------------
 
@@ -545,7 +556,9 @@ class HeadstampManagerDialog(QDialog):
 
     def _on_images_renamed(self, old: str, new: str, count: int) -> None:
         self.status_label.setText(
-            f"Renamed '{old}' to '{new}' — {count} training image{'' if count == 1 else 's'} renamed."
+            tr("Renamed '{old}' to '{new}' — 1 training image renamed.", old=old, new=new)
+            if count == 1
+            else tr("Renamed '{old}' to '{new}' — {count} training images renamed.", old=old, new=new, count=count)
         )
 
     # ----- parent CRUD --------------------------------------------------------
@@ -555,7 +568,7 @@ class HeadstampManagerDialog(QDialog):
         if not name:
             return
         if self.parents.find_by_name(self.model_id, name) is not None:
-            self.notify("Duplicate", "A parent with that name already exists.")
+            self.notify(tr("Duplicate"), tr("A parent with that name already exists."))
             return
         with self.db.transaction():
             self.parents.add(self.model_id, name)
@@ -563,18 +576,18 @@ class HeadstampManagerDialog(QDialog):
         self._mutated = True
         self._refresh_parents()
         self._refresh_headstamps()
-        self.status_label.setText(f"Added parent '{name}'.")
+        self.status_label.setText(tr("Added parent '{name}'.", name=name))
 
     def rename_parent(self) -> None:
         parent = self.selected_parent()
         if parent is None:
             return
-        name = self._confirm_clean(self.ask_text("Rename parent", "New name:", parent.name))
+        name = self._confirm_clean(self.ask_text(tr("Rename parent"), tr("New name:"), parent.name))
         if not name or name == parent.name:
             return
         other = self.parents.find_by_name(self.model_id, name)
         if other is not None and other.id != parent.id:
-            self.notify("Duplicate", "A parent with that name already exists.")
+            self.notify(tr("Duplicate"), tr("A parent with that name already exists."))
             return
         with self.db.transaction():
             self.parents.rename(parent.id, name)
@@ -582,15 +595,15 @@ class HeadstampManagerDialog(QDialog):
         self._announce()
         self._refresh_parents()
         self._refresh_headstamps()
-        self.status_label.setText(f"Renamed parent '{parent.name}' to '{name}'.")
+        self.status_label.setText(tr("Renamed parent '{old}' to '{new}'.", old=parent.name, new=name))
 
     def delete_parent(self) -> None:
         parent = self.selected_parent()
         if parent is None:
             return
         if not self.confirm(
-            "Delete parent",
-            f'Delete parent "{parent.name}"? Its child headstamps will be unlinked but not deleted.',
+            tr("Delete parent"),
+            tr('Delete parent "{name}"? Its child headstamps will be unlinked but not deleted.', name=parent.name),
         ):
             return
         # Staged assignments pointing at it go too, so Save can't resurrect it.
@@ -603,7 +616,7 @@ class HeadstampManagerDialog(QDialog):
         self._sync_template()
         self._announce()
         self.refresh()
-        self.status_label.setText(f"Deleted parent '{parent.name}'.")
+        self.status_label.setText(tr("Deleted parent '{name}'.", name=parent.name))
 
     def _on_parent_changed(self, _index: int) -> None:
         """Stage an assignment. Nothing is written until Save."""
@@ -626,11 +639,11 @@ class HeadstampManagerDialog(QDialog):
     def auto_suggest(self) -> None:
         rows = self.headstamps.list_for_model(self.model_id)
         if len(rows) < 2:
-            self.notify("Auto-suggest", "Not enough headstamps to suggest parents.")
+            self.notify(tr("Auto-suggest"), tr("Not enough headstamps to suggest parents."))
             return
         groups = prefix_groups(sorted(r.name for r in rows))
         if not groups:
-            self.notify("Auto-suggest", "No common prefixes found to suggest parent groups.")
+            self.notify(tr("Auto-suggest"), tr("No common prefixes found to suggest parent groups."))
             return
         by_name = {r.name: r for r in rows}
         applied = 0
@@ -652,7 +665,7 @@ class HeadstampManagerDialog(QDialog):
         if applied:
             self._dirty = True
         else:
-            self.notify("Auto-suggest", "All headstamps already have parents assigned.")
+            self.notify(tr("Auto-suggest"), tr("All headstamps already have parents assigned."))
 
     # ----- save / close -------------------------------------------------------
 
@@ -671,12 +684,12 @@ class HeadstampManagerDialog(QDialog):
         self._announce()
         self._refresh_headstamps()
         self._update_status()
-        self.status_label.setText("Saved.")
+        self.status_label.setText(tr("Saved."))
 
     def may_close(self) -> bool:
         return not self._dirty or self.confirm(
-            "Unsaved changes",
-            "You have unsaved parent assignments. Close without saving?",
+            tr("Unsaved changes"),
+            tr("You have unsaved parent assignments. Close without saving?"),
         )
 
     def reject(self) -> None:

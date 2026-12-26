@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..hardware.serial_log import KIND_PREFIX
+from .i18n import known, source_text, tr
 
 # What a 16 MHz AVR's U2X divisor can actually hit inside 8N1's ±2% tolerance:
 # 230400 misses by -3.55%, and 250000 (16 MHz / 64) is exact despite looking odd.
@@ -261,23 +262,23 @@ class SerialMonitorWidget(QWidget):
         row.addWidget(self._dot)
         # The port path is the one flexible item in this row. Checkboxes,
         # the zoom slider and the buttons keep their text; this shortens.
-        self._header_label = _ElidingLabel("disconnected", self)
+        self._header_label = _ElidingLabel(tr("disconnected"), self)
         row.addWidget(self._header_label)
         row.addStretch(1)
 
-        self.autoscroll_check = QCheckBox("Autoscroll", self)
+        self.autoscroll_check = QCheckBox(tr("Autoscroll"), self)
         self.autoscroll_check.setChecked(True)
         row.addWidget(self.autoscroll_check)
 
-        self.timestamps_check = QCheckBox("Timestamps", self)
+        self.timestamps_check = QCheckBox(tr("Timestamps"), self)
         self.timestamps_check.toggled.connect(self._rerender)
         row.addWidget(self.timestamps_check)
 
-        self.pause_check = QCheckBox("Pause", self)
+        self.pause_check = QCheckBox(tr("Pause"), self)
         self.pause_check.toggled.connect(self._on_pause_toggled)
         row.addWidget(self.pause_check)
 
-        zoom_caption = QLabel("Zoom", self)
+        zoom_caption = QLabel(tr("Zoom"), self)
         zoom_caption.setObjectName("mutedLabel")
         row.addWidget(zoom_caption)
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal, self)
@@ -298,11 +299,11 @@ class SerialMonitorWidget(QWidget):
         self.zoom_value_label.setObjectName("mutedLabel")
         row.addWidget(self.zoom_value_label)
 
-        self.clear_button = QPushButton("Clear", self)
+        self.clear_button = QPushButton(tr("Clear"), self)
         self.clear_button.clicked.connect(self.clear)
         row.addWidget(self.clear_button)
 
-        self.save_button = QPushButton("Save…", self)
+        self.save_button = QPushButton(tr("Save…"), self)
         self.save_button.clicked.connect(self.save_to_file)
         row.addWidget(self.save_button)
         return row
@@ -314,7 +315,7 @@ class SerialMonitorWidget(QWidget):
         clearing the box brings the hidden traffic straight back.
         """
         row = QHBoxLayout()
-        row.addWidget(QLabel("Filter", self))
+        row.addWidget(QLabel(tr("Filter"), self))
         self.filter_edit = QLineEdit(self)
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._schedule_rerender)
@@ -322,15 +323,19 @@ class SerialMonitorWidget(QWidget):
 
         self.show_kind_checks: dict[str, QCheckBox] = {}
         for kind, label in (("rx", "RX"), ("tx", "TX"), ("note", "Notes")):
-            box = QCheckBox(label, self)
+            box = QCheckBox(tr(label), self)
             box.setChecked(True)
             box.toggled.connect(self._rerender)
             self.show_kind_checks[kind] = box
             row.addWidget(box)
 
-        self.count_label = QLabel("0 lines", self)
+        self.count_label = QLabel(tr("{total} lines", total=0), self)
         # Fixed width so a growing count never shifts the RX/TX/Notes boxes.
-        self.count_label.setMinimumWidth(self.count_label.fontMetrics().horizontalAdvance("00000 of 00000 lines"))
+        self.count_label.setMinimumWidth(
+            self.count_label.fontMetrics().horizontalAdvance(
+                tr("{shown} of {total} lines", shown="00000", total="00000")
+            )
+        )
         self.count_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         row.addWidget(self.count_label)
         return row
@@ -342,16 +347,17 @@ class SerialMonitorWidget(QWidget):
         row.addWidget(self.command_edit, 1)
 
         self.ending_combo = QComboBox(self)
-        self.ending_combo.addItems(list(LINE_ENDINGS))
-        self.ending_combo.setCurrentText(DEFAULT_LINE_ENDING)
+        for label, ending in LINE_ENDINGS.items():
+            self.ending_combo.addItem(tr(label), ending)
+        self.ending_combo.setCurrentIndex(self.ending_combo.findData(LINE_ENDINGS[DEFAULT_LINE_ENDING]))
         row.addWidget(self.ending_combo)
 
-        self.send_button = QPushButton("Send", self)
+        self.send_button = QPushButton(tr("Send"), self)
         self.send_button.setObjectName("action")
         self.send_button.clicked.connect(self.send_command)
         row.addWidget(self.send_button)
 
-        row.addWidget(QLabel("Baud", self))
+        row.addWidget(QLabel(tr("Baud"), self))
         self.baud_combo = QComboBox(self)
         self.baud_combo.addItems([str(b) for b in BAUD_RATES])
         self.baud_combo.setCurrentText(str(self._configured_baud()))
@@ -451,13 +457,13 @@ class SerialMonitorWidget(QWidget):
         """Repaint the header from the host window's live broker."""
         broker = getattr(self._win, "broker", None)
         connected = bool(broker is not None and getattr(broker, "is_connected", False))
-        port = self._current_port() or "no port"
+        port = self._current_port() or tr("no port")
         baud = int(getattr(broker, "baud", 0) or self._configured_baud())
         if connected:
-            firmware = getattr(broker, "firmware_version", "") or "Unknown"
+            firmware = getattr(broker, "firmware_version", "") or tr("Unknown")
             self._header_label.setText(f"{port} @ {baud} — {firmware}")
         else:
-            self._header_label.setText(f"{port} @ {baud} — disconnected")
+            self._header_label.setText(tr("{port} @ {baud} — disconnected", port=port, baud=baud))
         self._dot.setStyleSheet(f"color: {self._role_color('success' if connected else 'error')};")
 
     def _on_state(self, _payload: Any = None) -> None:
@@ -490,13 +496,13 @@ class SerialMonitorWidget(QWidget):
             win.config.serial["baud"] = baud
             win.config.save()
         except Exception as exc:
-            self._note(f"could not save baud: {exc}")
+            self._note(tr("could not save baud: {error}", error=exc))
         # Tell the other baud surface (Settings → Serial) directly: the
         # serial/state route only fires when a reconnect happens, which
         # leaves it stale while disconnected (JL live-testing).
         win.bus.post("serial/baud", baud)
         port = self._current_port()
-        self._note(f"baud set to {baud}")
+        self._note(tr("baud set to {baud}", baud=baud))
         if port:
             win.connect_serial(port=port)
         self.refresh_connection()
@@ -510,7 +516,8 @@ class SerialMonitorWidget(QWidget):
         self.append("tx", str(line))
 
     def _on_note(self, line: Any) -> None:
-        self.append("note", str(line))
+        # The file log takes the same post straight off the bus, so it stays English.
+        self.append("note", known(str(line)))
 
     def _note(self, line: str) -> None:
         """Record a monitor-local remark (not board traffic)."""
@@ -565,7 +572,11 @@ class SerialMonitorWidget(QWidget):
     def _update_count(self) -> None:
         total = len(self._lines)
         shown = self._shown_line_count()
-        self.count_label.setText(f"{total} lines" if shown == total else f"{shown} of {total} lines")
+        self.count_label.setText(
+            tr("{total} lines", total=total)
+            if shown == total
+            else tr("{shown} of {total} lines", shown=shown, total=total)
+        )
 
     # ----- rendering --------------------------------------------------------
 
@@ -598,7 +609,10 @@ class SerialMonitorWidget(QWidget):
         self._update_count()
 
     def dump(self) -> str:
-        """The scrollback as plain text — what's on screen, filter included."""
+        """The scrollback as plain text — what's on screen, filter included.
+
+        Our own notes are written in English, as in the session's log file.
+        """
         stamps = self.timestamps_check.isChecked()
         out = []
         for record in self._lines:
@@ -606,12 +620,14 @@ class SerialMonitorWidget(QWidget):
                 continue
             kind, stamp, line = record
             prefix = f"{time.strftime('%H:%M:%S', time.localtime(stamp))} " if stamps else ""
-            out.append(f"{prefix}{KIND_PREFIX.get(kind, '')}{line}")
+            out.append(f"{prefix}{KIND_PREFIX.get(kind, '')}{source_text(line)}")
         return "\n".join(out) + ("\n" if out else "")
 
     def _choose_save_path(self) -> str:
         """Broken out so tests can patch it instead of driving a real file dialog."""
-        path, _filter = QFileDialog.getSaveFileName(self, "Save serial log", "", f"{TEXT_FILTER};;All files (*.*)")
+        path, _filter = QFileDialog.getSaveFileName(
+            self, tr("Save serial log"), "", f"{tr(TEXT_FILTER)};;{tr('All files (*.*)')}"
+        )
         return path
 
     def save_to_file(self) -> None:
@@ -622,9 +638,9 @@ class SerialMonitorWidget(QWidget):
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(self.dump())
         except OSError as exc:
-            self._note(f"save failed: {exc}")
+            self._note(tr("save failed: {error}", error=exc))
             return
-        self._note(f"saved to {path}")
+        self._note(tr("saved to {path}", path=path))
 
     # ----- outbound -----------------------------------------------------------
 
@@ -634,11 +650,11 @@ class SerialMonitorWidget(QWidget):
             return
         broker = getattr(self._win, "broker", None)
         if broker is None or not getattr(broker, "is_connected", False):
-            self._note("not connected — nothing sent")
+            self._note(tr("not connected — nothing sent"))
             return
         # The broker echoes the write through on_sent -> serial/tx, so the
         # line lands in the log the same way an auto-connect probe's does.
-        broker.send_raw(text + LINE_ENDINGS.get(self.ending_combo.currentText(), "\n"))
+        broker.send_raw(text + str(self.ending_combo.currentData()))
         if not self._history or self._history[-1] != text:
             self._history.append(text)
             del self._history[:-MAX_HISTORY]

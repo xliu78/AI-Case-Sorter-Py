@@ -52,6 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from .formatting import EMPTY_VALUE
+from .i18n import tr
 from .name_filter import words_match
 from .slot_grid import DEFAULT_SLOT_QUANTITY
 
@@ -110,7 +111,7 @@ class HeadstampAssignDialog(QDialog):
         # Digits typed toward a slot number that could still grow (e.g. "1" of 12).
         self.pending = ""
 
-        self.setWindowTitle("Assign by headstamp")
+        self.setWindowTitle(tr("Assign by headstamp"))
         self.setMinimumSize(460, 480)
         column = QVBoxLayout(self)
 
@@ -120,7 +121,7 @@ class HeadstampAssignDialog(QDialog):
         column.addWidget(self.hint_label)
 
         self.filter_edit = QLineEdit(self)
-        self.filter_edit.setPlaceholderText("Filter headstamps…")
+        self.filter_edit.setPlaceholderText(tr("Filter headstamps…"))
         self.filter_edit.setClearButtonEnabled(True)
         self.filter_edit.textChanged.connect(self._on_filter_changed)
         self.filter_edit.installEventFilter(self)
@@ -128,7 +129,7 @@ class HeadstampAssignDialog(QDialog):
 
         self.table = AssignTable(self)
         self.table.setColumnCount(3)
-        self.table.setHorizontalHeaderLabels(["Headstamp", "Slot", "Contains"])
+        self.table.setHorizontalHeaderLabels([tr("Headstamp"), tr("Slot"), tr("Contains")])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -223,7 +224,7 @@ class HeadstampAssignDialog(QDialog):
         instead of landing on the match the user just searched for.
         """
         mode = self.mode()
-        self.hint_label.setText({"package": PACKAGE_HINT, "parent": PARENT_HINT}.get(mode, STANDARD_HINT))
+        self.hint_label.setText(tr({"package": PACKAGE_HINT, "parent": PARENT_HINT}.get(mode, STANDARD_HINT)))
         self.table.setColumnHidden(CONTAINS_COLUMN, mode != "parent")
 
         everything = self._read_rows()
@@ -238,7 +239,7 @@ class HeadstampAssignDialog(QDialog):
             name = QTableWidgetItem(row.name)
             name.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
             if row.kind == "parent":
-                name.setToolTip("Parent group — its headstamps route with it")
+                name.setToolTip(tr("Parent group — its headstamps route with it"))
             slot = QTableWidgetItem(slot_text(row.slots))
             slot.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             slot_flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
@@ -257,12 +258,17 @@ class HeadstampAssignDialog(QDialog):
 
     def _show_counts(self, everything: list[AssignRow]) -> None:
         unrouted = sum(1 for row in everything if not row.slots)
-        shown = (
-            f"Showing {len(self.rows)} of {len(everything)}"
-            if len(self.rows) != len(everything)
-            else f"{len(everything)} rows"
+        shown, total = len(self.rows), len(everything)
+        self.count_label.setText(
+            tr(
+                "Showing {shown} of {total} · {unrouted} still go to the Catch-All",
+                shown=shown,
+                total=total,
+                unrouted=unrouted,
+            )
+            if shown != total
+            else tr("{total} rows · {unrouted} still go to the Catch-All", total=total, unrouted=unrouted)
         )
-        self.count_label.setText(f"{shown} · {unrouted} still go to the Catch-All")
 
     def _set_slot_cell(self, index: int, text: str) -> None:
         item = self.table.item(index, SLOT_COLUMN)
@@ -339,9 +345,9 @@ class HeadstampAssignDialog(QDialog):
         if number > top:
             self._cancel_pending(index)
             self.status_label.setText(
-                f"There is no slot {number} — this machine's slots run 1 to {top}."
+                tr("There is no slot {number} — this machine's slots run 1 to {top}.", number=number, top=top)
                 if top
-                else "This machine has only the Catch-All."
+                else tr("This machine has only the Catch-All.")
             )
         elif number == 0 or number * 10 > top:
             self._commit_pending(index)
@@ -353,7 +359,11 @@ class HeadstampAssignDialog(QDialog):
             self._set_slot_cell(index, f"{self.pending}…" if self.pending else slot_text(self.rows[index].slots))
         if self.pending:
             self.status_label.setText(
-                f"Slot {self.pending}… — type another digit, or Enter for slot {int(self.pending)}."
+                tr(
+                    "Slot {digits}… — type another digit, or Enter for slot {slot}.",
+                    digits=self.pending,
+                    slot=int(self.pending),
+                )
             )
         else:
             self.status_label.clear()
@@ -412,8 +422,13 @@ class HeadstampAssignDialog(QDialog):
                 self._set_slot_cell(position, slot_text(updated.slots))
         self._show_counts(list(fresh.values()))
         row = self.rows[index]
-        where = ("slots " if len(row.slots) > 1 else "slot ") + slot_text(row.slots) if row.slots else CATCH_ALL
-        self.status_label.setText(f"{row.name} → {where}")
+        slots = slot_text(row.slots)
+        if not row.slots:
+            self.status_label.setText(tr("{name} → Catch-All", name=row.name))
+        elif len(row.slots) == 1:
+            self.status_label.setText(tr("{name} → slot {slot}", name=row.name, slot=slots))
+        else:
+            self.status_label.setText(tr("{name} → slots {slots}", name=row.name, slots=slots))
         self.changed.emit()
 
 
@@ -443,7 +458,7 @@ class SlotDelegate(QStyledItemDelegate):
     ) -> QWidget:
         spin = QSpinBox(parent)
         spin.setRange(0, self._dialog.highest_slot())
-        spin.setSpecialValueText(CATCH_ALL)
+        spin.setSpecialValueText(tr(CATCH_ALL))
         return spin
 
     def setEditorData(self, editor: QWidget, index: QModelIndex | QPersistentModelIndex) -> None:

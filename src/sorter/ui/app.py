@@ -65,6 +65,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -105,12 +106,23 @@ from .dialog_winforms_import import (
 )
 from .help_viewer import build_help_window, topic_for
 from .history_view import build_history_view
+from .i18n import (
+    LANGUAGES,
+    SETTING_LANGUAGE,
+    known,
+    language,
+    normalize_language,
+    set_language,
+    source_text,
+    tr,
+)
 from .icons import AI_CONFIG, COMMUNITY, MODELS, SETTINGS, SORT, TRAIN, app_icon
 from .icons import icon as vector_icon
 from .message_log import ERROR, INFO, MessageLog
 from .messages_view import build_messages_view
 from .models_page import build_models_page
 from .palettes import (
+    BUILTIN_THEMES,
     SETTING_CUSTOM_THEMES,
     SETTING_THEME,
     THEMES,
@@ -165,7 +177,12 @@ SIDEBAR_ICON_SIZE = 26
 # "Import from Windows" is last: it is a one-off errand, not a knob, and its
 # name is also a GUIDE.md heading (help_viewer slugifies section names
 # straight to an anchor, which tests/unit/ui/test_help.py pins).
-SETTINGS_SECTIONS = ("Camera", "Serial", "Image Processing", "Theme", WINFORMS_IMPORT_SECTION)
+# These are keys (and help topics); `_section_text` is what the list shows.
+SETTINGS_SECTIONS = ("Camera", "Serial", "Image Processing", "Theme", "Language", WINFORMS_IMPORT_SECTION)
+# Bilingual in every language: whoever needs this option may not read the
+# language the app is currently in.
+LANGUAGE_SECTION_TEXT = "Language / 语言"
+LANGUAGE_RESTART_TEXT = "The new language takes effect the next time you start the app.\n新语言将在下次启动应用时生效。"
 BAUD_CHOICES = (9600, 19200, 38400, 57600, 115200)
 # On every dock's tab: QtAds's drop overlays show where a panel *can* go once
 # a drag starts, but nothing hints that it can be dragged at all (JL).
@@ -197,7 +214,16 @@ TEMPLATE_BUTTON_WIDTH = 36
 # links to where the device is chosen; `_camera_placeholder_html` colors the
 # link from the live palette.
 PREVIEW_INITIAL_TEXT = "No frame"
-CAMERA_DEAD_TEXT = "No camera feed"
+CAMERA_DEAD_TEXT = "No camera feed — open Camera settings"
+
+
+def _section_text(name: str) -> str:
+    return LANGUAGE_SECTION_TEXT if name == "Language" else tr(name)
+
+
+def _theme_text(name: str) -> str:
+    """A built-in theme's translated name; a theme the user made keeps its own."""
+    return tr(name) if name in BUILTIN_THEMES else name
 
 
 class _PreviewLabel(QLabel):
@@ -252,7 +278,6 @@ class _CropPanel(QLabel):
         )
 
 
-CAMERA_DEAD_LINK = "open Camera settings"
 CAMERA_FAILED_STATUS = "Camera failed to start — pick a device in Settings → Camera."
 
 # Run options, grouped into one popover rather than spread over the page.
@@ -262,7 +287,6 @@ STORE_IMAGES_LABELS = {
     "below": "Below confidence floor",
     "all": "All images",
 }
-STORE_IMAGES_BY_LABEL = {label: mode for mode, label in STORE_IMAGES_LABELS.items()}
 FEED_TIMEOUT_TOOLTIP = (
     "How long the feed sensor may sit without brass before the run drains the "
     "wheel — sorts the cases still in it and stops."
@@ -434,6 +458,9 @@ class QtMainWindow(QMainWindow):
 
         self.setMinimumSize(*MIN_WINDOW_SIZE)
 
+        # Before any widget: everything below asks `tr` for its text.
+        set_language(self._load_setting(SETTING_LANGUAGE))
+
         load_custom_themes(self._load_setting(SETTING_CUSTOM_THEMES))
         self.theme_name = resolve_theme(self._load_setting(SETTING_THEME))
         self.palette_colors = THEMES[self.theme_name]
@@ -471,8 +498,12 @@ class QtMainWindow(QMainWindow):
         # Manual feed / test cycles report on their own topic; without this
         # their progress is invisible and the previous status looks stuck.
         self.bus.subscribe("test/status", self.set_status)
-        self.bus.subscribe("run/error", lambda msg: self.set_status(f"Run error: {msg}", level=ERROR))
-        self.bus.subscribe("test/error", lambda msg: self.set_status(f"Test error: {msg}", level=ERROR))
+        self.bus.subscribe(
+            "run/error", lambda msg: self.set_status(tr("Run error: {error}", error=known(str(msg))), level=ERROR)
+        )
+        self.bus.subscribe(
+            "test/error", lambda msg: self.set_status(tr("Test error: {error}", error=known(str(msg))), level=ERROR)
+        )
         self.bus.subscribe("run/result", self._on_run_result)
         # Both fire right after classify_active — the moment the inference
         # device is guaranteed to have been picked.
@@ -524,8 +555,8 @@ class QtMainWindow(QMainWindow):
     def _build_ui(self) -> None:
         # Set before any page is built: show_page("Sort") (from the sidebar's
         # own construction, below) already reaches _update_sort_empty_state.
-        self._camera_state = ("Camera: disconnected", False)
-        self._serial_state = ("Serial: disconnected", False)
+        self._camera_state = (tr("Camera: disconnected"), False)
+        self._serial_state = (tr("Serial: disconnected"), False)
         # Built here rather than with the rest of the status bar (below): the
         # sidebar's own construction enters the Sort page, which paints it.
         # Same quiet role as the app-update button — it appears only when the
@@ -599,7 +630,7 @@ class QtMainWindow(QMainWindow):
         self.identity_label = self._muted_label("", self)
         self.identity_label.hide()
         self.statusBar().addPermanentWidget(self.identity_label)
-        self.signin_button = QPushButton("Sign in", self)
+        self.signin_button = QPushButton(tr("Sign in"), self)
         self.signin_button.clicked.connect(self._on_signin_clicked)
         self.statusBar().addPermanentWidget(self.signin_button)
         # The message area is painted by the bar itself, not a child widget,
@@ -608,7 +639,7 @@ class QtMainWindow(QMainWindow):
         self._status_bar.installEventFilter(self)
         self._paint_indicators()
         self._apply_mode_visibility()
-        self.set_status("Idle.")
+        self.set_status(tr("Idle."))
 
     def _muted_label(self, text: str, parent: QWidget | None = None) -> QLabel:
         """A label in the muted role — registered so a theme switch recolors it."""
@@ -657,7 +688,7 @@ class QtMainWindow(QMainWindow):
         # Width follows the widest label's font metrics, not a constant — a
         # fixed pixel width clips "Community" on fonts wider than the dev box.
         metrics = sidebar.fontMetrics()
-        widest = max(metrics.horizontalAdvance(name) for name in self.sidebar_buttons)
+        widest = max(metrics.horizontalAdvance(button.text()) for button in self.sidebar_buttons.values())
         sidebar.setFixedWidth(max(SIDEBAR_WIDTH, widest + 24))
 
         self.sidebar_buttons["Sort"].setChecked(True)
@@ -679,7 +710,7 @@ class QtMainWindow(QMainWindow):
 
     def _activity_button(self, parent: QWidget, icon_name: str, name: str) -> QToolButton:
         button = QToolButton(parent)
-        button.setText(name)
+        button.setText(tr(name))
         button.setIconSize(QSize(SIDEBAR_ICON_SIZE, SIDEBAR_ICON_SIZE))
         button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
         button.setCheckable(True)
@@ -751,25 +782,25 @@ class QtMainWindow(QMainWindow):
         column.setSpacing(6)
 
         header = QHBoxLayout()
-        header.addWidget(self._muted_label("Slots", holder))
+        header.addWidget(self._muted_label(tr("Slots"), holder))
         # The buttons get a row of their own: on the header they pushed the
         # page's minimum width past the default window (Start went with it).
         # Left-aligned, so a narrow window's scrollbar never hides them.
         buttons = QHBoxLayout()
         # The inverse of clicking a card: every headstamp, its slot set on the row (#129).
-        self.assign_by_headstamp_button = QPushButton("Assign by headstamp…", holder)
+        self.assign_by_headstamp_button = QPushButton(tr("Assign by headstamp…"), holder)
         self.assign_by_headstamp_button.clicked.connect(self.open_headstamp_assign)
         buttons.addWidget(self.assign_by_headstamp_button)
         header.addStretch(1)
-        header.addWidget(self._muted_label("Sorted this run", holder))
+        header.addWidget(self._muted_label(tr("Sorted this run"), holder))
         self.master_count_label = QLabel("0", holder)
         self.master_count_label.setObjectName("masterCount")
         header.addWidget(self.master_count_label)
-        reset = QPushButton("Reset counts", holder)
+        reset = QPushButton(tr("Reset counts"), holder)
         reset.clicked.connect(self.reset_counts)
         buttons.addWidget(reset)
-        self.clear_slots_button = QPushButton("Clear slots", holder)
-        self.clear_slots_button.setToolTip(CLEAR_SLOTS_TOOLTIP)
+        self.clear_slots_button = QPushButton(tr("Clear slots"), holder)
+        self.clear_slots_button.setToolTip(tr(CLEAR_SLOTS_TOOLTIP))
         self.clear_slots_button.clicked.connect(self.clear_slots)
         buttons.addWidget(self.clear_slots_button)
         buttons.addStretch(1)
@@ -790,19 +821,19 @@ class QtMainWindow(QMainWindow):
         column.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.setSpacing(10)
 
-        title = QLabel(EMPTY_STATE_TITLE, panel)
+        title = QLabel(tr(EMPTY_STATE_TITLE), panel)
         title.setObjectName("emptyStateTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.addWidget(title)
-        hint = self._muted_label(EMPTY_STATE_HINT, panel)
+        hint = self._muted_label(tr(EMPTY_STATE_HINT), panel)
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.addWidget(hint)
 
-        self.empty_state_board_button = QPushButton("Connect a board — Settings → Serial", panel)
+        self.empty_state_board_button = QPushButton(tr("Connect a board — Settings → Serial"), panel)
         self.empty_state_board_button.clicked.connect(lambda: self._open_settings_section("Serial"))
         column.addWidget(self.empty_state_board_button)
 
-        self.empty_state_camera_button = QPushButton("Connect a camera — Settings → Camera", panel)
+        self.empty_state_camera_button = QPushButton(tr("Connect a camera — Settings → Camera"), panel)
         self.empty_state_camera_button.clicked.connect(lambda: self._open_settings_section("Camera"))
         column.addWidget(self.empty_state_camera_button)
         return panel
@@ -821,9 +852,8 @@ class QtMainWindow(QMainWindow):
 
     def _open_settings_section(self, name: str) -> None:
         self.go_to_activity("Settings")
-        items = self.settings_list.findItems(name, Qt.MatchFlag.MatchExactly)
-        if items:
-            self.settings_list.setCurrentItem(items[0])
+        if name in SETTINGS_SECTIONS:
+            self.settings_list.setCurrentRow(SETTINGS_SECTIONS.index(name))
 
     def _post_assignment_changed(self) -> None:
         """The slot card and Assign by headstamp write Config and emit ``changed``.
@@ -860,12 +890,12 @@ class QtMainWindow(QMainWindow):
 
         # Visible whenever the active model has notes at all, acknowledged or
         # not — it is the history view as well as the ack flow.
-        self.notes_button = QPushButton(NOTES_BUTTON.format(count=0), page)
+        self.notes_button = QPushButton(tr(NOTES_BUTTON, count=0), page)
         self.notes_button.clicked.connect(lambda: self.open_notes_dialog())
         self.notes_button.hide()
         actions.addWidget(self.notes_button)
 
-        feed_button = QPushButton("Manual feed", page)
+        feed_button = QPushButton(tr("Manual feed"), page)
         feed_button.clicked.connect(self.manual_feed)
         actions.addWidget(feed_button)
         self.action_buttons["Manual feed"] = feed_button
@@ -880,7 +910,7 @@ class QtMainWindow(QMainWindow):
         # that ends it is the one that started it. `_update_run_buttons` owns
         # the label/role swap. Last on the strip: the green primary sits at
         # the far right, matching the Training strip (JL).
-        self.run_button = QPushButton(RUN_START_TEXT, page)
+        self.run_button = QPushButton(tr(RUN_START_TEXT), page)
         self.run_button.setObjectName("action")
         self.run_button.clicked.connect(self.toggle_run)
         actions.addWidget(self.run_button)
@@ -898,7 +928,7 @@ class QtMainWindow(QMainWindow):
         """
         self.template_hint = self._muted_label("", page)
         bar.addWidget(self.template_hint)
-        bar.addWidget(self._muted_label("Template", page))
+        bar.addWidget(self._muted_label(tr("Template"), page))
         self.template_combo = QComboBox(page)
         self.template_combo.setMinimumWidth(200)
         self.template_combo.setMaximumWidth(240)
@@ -906,10 +936,10 @@ class QtMainWindow(QMainWindow):
         self.template_combo.activated.connect(self._on_template_selected)
         bar.addWidget(self.template_combo)
         self.template_new_button = QPushButton("+", page)
-        self.template_new_button.setToolTip("New template…")
+        self.template_new_button.setToolTip(tr("New template…"))
         self.template_new_button.clicked.connect(self.new_template)
         self.template_edit_button = QPushButton("✎", page)
-        self.template_edit_button.setToolTip("Edit template…")
+        self.template_edit_button.setToolTip(tr("Edit template…"))
         self.template_edit_button.clicked.connect(self.edit_template)
         for button in (self.template_new_button, self.template_edit_button):
             button.setMaximumWidth(TEMPLATE_BUTTON_WIDTH)
@@ -924,7 +954,7 @@ class QtMainWindow(QMainWindow):
         carries only template things).
         """
         button = QToolButton(page)
-        button.setText("⚙ Run options")
+        button.setText(tr("⚙ Run options"))
         button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
         menu = QMenu(button)
@@ -933,43 +963,44 @@ class QtMainWindow(QMainWindow):
         form.setContentsMargins(10, 8, 10, 8)
 
         self.store_images_combo = QComboBox(form_holder)
-        self.store_images_combo.addItems(list(STORE_IMAGES_LABELS.values()))
-        self.store_images_combo.setCurrentText(STORE_IMAGES_LABELS.get(self.config.run_store_images, "None"))
-        self.store_images_combo.currentTextChanged.connect(self._on_store_images_changed)
-        form.addRow("Store images", self.store_images_combo)
+        for mode, label in STORE_IMAGES_LABELS.items():
+            self.store_images_combo.addItem(tr(label), mode)
+        self.store_images_combo.setCurrentIndex(max(0, self.store_images_combo.findData(self.config.run_store_images)))
+        self.store_images_combo.currentIndexChanged.connect(self._on_store_images_changed)
+        form.addRow(tr("Store images"), self.store_images_combo)
 
         self.floor_spin = QSpinBox(form_holder)
         self.floor_spin.setRange(0, 100)
         self.floor_spin.setSuffix("%")
         self.floor_spin.setValue(int(self.config.run_confidence_floor))
         self.floor_spin.valueChanged.connect(self._on_floor_changed)
-        form.addRow("Confidence floor", self.floor_spin)
+        form.addRow(tr("Confidence floor"), self.floor_spin)
 
         self.feed_timeout_spin = QSpinBox(form_holder)
         self.feed_timeout_spin.setRange(MIN_FEED_TIMEOUT_S, MAX_FEED_TIMEOUT_S)
-        self.feed_timeout_spin.setSuffix(" s")
+        self.feed_timeout_spin.setSuffix(tr(" s"))
         self.feed_timeout_spin.setValue(int(self.config.run_feed_timeout_s))
-        self.feed_timeout_spin.setToolTip(FEED_TIMEOUT_TOOLTIP)
+        self.feed_timeout_spin.setToolTip(tr(FEED_TIMEOUT_TOOLTIP))
         self.feed_timeout_spin.valueChanged.connect(self._on_feed_timeout_changed)
-        form.addRow("Feed timeout", self.feed_timeout_spin)
+        form.addRow(tr("Feed timeout"), self.feed_timeout_spin)
 
-        self.run_continuous_check = QCheckBox(RUN_CONTINUOUS_TEXT, form_holder)
+        self.run_continuous_check = QCheckBox(tr(RUN_CONTINUOUS_TEXT), form_holder)
         self.run_continuous_check.setChecked(bool(self.config.run_continuous))
-        self.run_continuous_check.setToolTip(RUN_CONTINUOUS_TOOLTIP)
+        self.run_continuous_check.setToolTip(tr(RUN_CONTINUOUS_TOOLTIP))
         self.run_continuous_check.toggled.connect(self._on_run_continuous_toggled)
         form.addRow(self.run_continuous_check)
 
-        self.auto_select_check = QCheckBox("Automatically select trays", form_holder)
+        self.auto_select_check = QCheckBox(tr("Automatically select trays"), form_holder)
         self.auto_select_check.setChecked(bool(self.config.run_auto_select_trays))
         self.auto_select_check.toggled.connect(self._on_auto_select_toggled)
         form.addRow(self.auto_select_check)
 
-        self.package_check = QCheckBox("Package mode", form_holder)
+        self.package_check = QCheckBox(tr("Package mode"), form_holder)
         self.package_check.setChecked(bool(self.config.run_package_mode))
         self.package_check.toggled.connect(self._on_package_mode_toggled)
         form.addRow(self.package_check)
 
-        self.batch_caption = self._muted_label("Batch size", form_holder)
+        self.batch_caption = self._muted_label(tr("Batch size"), form_holder)
         self.batch_spin = QSpinBox(form_holder)
         self.batch_spin.setRange(1, 999999)
         self.batch_spin.setValue(int(self.config.run_package_size))
@@ -983,12 +1014,12 @@ class QtMainWindow(QMainWindow):
         button.setMenu(menu)
         return button
 
-    def _on_store_images_changed(self, label: str) -> None:
-        mode = STORE_IMAGES_BY_LABEL.get(label, "none")
+    def _on_store_images_changed(self, _index: int) -> None:
+        mode = self.store_images_combo.currentData() or "none"
         self.config.set_run_store_images(mode)
         if mode != "none" and not self._store_warning_shown:
             self._store_warning_shown = True
-            self.notify(STORE_IMAGES_WARNING_TITLE, STORE_IMAGES_WARNING_TEXT)
+            self.notify(tr(STORE_IMAGES_WARNING_TITLE), tr(STORE_IMAGES_WARNING_TEXT))
 
     def _on_floor_changed(self, value: int) -> None:
         # The current-result line reads config.run_confidence_floor live on
@@ -1023,20 +1054,20 @@ class QtMainWindow(QMainWindow):
         column.setSpacing(6)
 
         header = QHBoxLayout()
-        header.addWidget(self._muted_label(CAPTURE_CAPTION, holder))
+        header.addWidget(self._muted_label(tr(CAPTURE_CAPTION), holder))
         header.addStretch(1)
-        self.show_camera_check = QCheckBox(SHOW_CAMERA_TEXT, holder)
+        self.show_camera_check = QCheckBox(tr(SHOW_CAMERA_TEXT), holder)
         # Restored before the preview exists, so the handler is wired below it.
         self.show_camera_check.setChecked(bool(self._load_setting(SETTING_SHOW_CAMERA)))
         header.addWidget(self.show_camera_check)
         column.addLayout(header)
 
-        self.crop_label = _CropPanel(CROP_EMPTY_TEXT, holder)
+        self.crop_label = _CropPanel(tr(CROP_EMPTY_TEXT), holder)
         self.crop_label.setObjectName("cropPanel")
         column.addWidget(self.crop_label, 3)
         column.addLayout(self._build_result_row(holder))
 
-        self.preview_label = _PreviewLabel(PREVIEW_INITIAL_TEXT, holder)
+        self.preview_label = _PreviewLabel(tr(PREVIEW_INITIAL_TEXT), holder)
         self.preview_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         # A dead camera is the one thing this panel can usefully say, so it
         # says where to fix it rather than sitting black (JL). The whole
@@ -1058,12 +1089,12 @@ class QtMainWindow(QMainWindow):
     def _build_result_row(self, holder: QWidget) -> QHBoxLayout:
         """The current case, Windows-style: what it is and how sure we are."""
         row = QHBoxLayout()
-        row.addWidget(self._muted_label(HEADSTAMP_CAPTION, holder))
+        row.addWidget(self._muted_label(tr(HEADSTAMP_CAPTION), holder))
         self.result_label = QLabel(RESULT_EMPTY_TEXT, holder)
         self.result_label.setObjectName("currentHeadstamp")
         row.addWidget(self.result_label)
         row.addStretch(1)
-        row.addWidget(self._muted_label(CONFIDENCE_CAPTION, holder))
+        row.addWidget(self._muted_label(tr(CONFIDENCE_CAPTION), holder))
         self.result_confidence_label = QLabel(RESULT_EMPTY_CONFIDENCE, holder)
         self.result_confidence_label.setObjectName("currentConfidence")
         row.addWidget(self.result_confidence_label)
@@ -1086,13 +1117,15 @@ class QtMainWindow(QMainWindow):
         self.settings_pages = QStackedWidget(page)
         builders = {
             "Theme": self._build_theme_section,
+            "Language": self._build_language_section,
             "Serial": self._build_serial_page,
             "Camera": lambda: build_camera_section(self),
             "Image Processing": lambda: build_imageproc_section(self),
             WINFORMS_IMPORT_SECTION: lambda: build_winforms_import_section(self),
         }
         for name in SETTINGS_SECTIONS:
-            self.settings_list.addItem(name)
+            item = QListWidgetItem(_section_text(name), self.settings_list)
+            item.setData(Qt.ItemDataRole.UserRole, name)
             build = builders.get(name)
             self.settings_pages.addWidget(build() if build else self._placeholder_page())
         self.settings_list.currentRowChanged.connect(self.settings_pages.setCurrentIndex)
@@ -1123,7 +1156,7 @@ class QtMainWindow(QMainWindow):
         section = None
         if page == "Settings":
             item = self.settings_list.currentItem()
-            section = item.text() if item is not None else None
+            section = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
         self.help_view.show_topic(topic_for(page, section))
         self.reveal_dock(self.help_dock)
 
@@ -1170,20 +1203,48 @@ class QtMainWindow(QMainWindow):
         column = QVBoxLayout(page)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(6)
-        column.addWidget(QLabel("Theme", page))
+        column.addWidget(QLabel(tr("Theme"), page))
         self.theme_combo = QComboBox(page)
-        self.theme_combo.addItems(theme_names())
-        self.theme_combo.setCurrentText(self.theme_name)
-        # Connected last: setCurrentText must not count as the user choosing.
-        self.theme_combo.currentTextChanged.connect(self.set_theme)
+        self._fill_theme_combo()
+        # Connected last: filling must not count as the user choosing.
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         self.theme_combo.setMaximumWidth(240)
         column.addWidget(self.theme_combo)
-        self.theme_edit_button = QPushButton("Edit theme…", page)
+        self.theme_edit_button = QPushButton(tr("Edit theme…"), page)
         self.theme_edit_button.setMaximumWidth(240)
         self.theme_edit_button.clicked.connect(self._open_theme_editor)
         column.addWidget(self.theme_edit_button)
         column.addStretch(1)
         return page
+
+    def _build_language_section(self) -> QWidget:
+        """Both labels and the note are bilingual — see LANGUAGE_SECTION_TEXT."""
+        page = QWidget()
+        column = QVBoxLayout(page)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(6)
+        column.addWidget(QLabel(LANGUAGE_SECTION_TEXT, page))
+        self.language_combo = QComboBox(page)
+        for code, own_name in LANGUAGES:
+            self.language_combo.addItem(own_name, code)
+        saved = normalize_language(self._load_setting(SETTING_LANGUAGE))
+        self.language_combo.setCurrentIndex(self.language_combo.findData(saved))
+        self.language_combo.currentIndexChanged.connect(self._on_language_changed)
+        self.language_combo.setMaximumWidth(240)
+        column.addWidget(self.language_combo)
+        self.language_note = QLabel(LANGUAGE_RESTART_TEXT, page)
+        self.language_note.setObjectName("mutedLabel")
+        self.language_note.setWordWrap(True)
+        self.language_note.hide()
+        column.addWidget(self.language_note)
+        column.addStretch(1)
+        return page
+
+    def _on_language_changed(self, _index: int) -> None:
+        """Saved now, applied at the next start: nothing on screen is rebuilt."""
+        code = normalize_language(self.language_combo.currentData())
+        self._save_setting(SETTING_LANGUAGE, code)
+        self.language_note.setVisible(code != language())
 
     def _open_theme_editor(self) -> None:
         from .dialog_theme_editor import ThemeEditorDialog
@@ -1204,14 +1265,19 @@ class QtMainWindow(QMainWindow):
         difference — so the widget is never told the panel got smaller, and
         answers a question nobody asked (issue #101).
         """
+        # QtAds names the panel after this title, and a saved layout finds its
+        # panels by that name — so it is created in English and only then shown
+        # in the interface language.
         dock = ads.CDockWidget(self.dock_manager, title)
+        if tr(title) != title:
+            dock.setWindowTitle(tr(title))
         insert_mode = (
             ads.CDockWidget.eInsertMode.AutoScrollArea if scroll_area else ads.CDockWidget.eInsertMode.ForceNoScrollArea
         )
         dock.setWidget(widget, insert_mode)
         # The tab *is* the drag handle in QtAds, so that is where the hint goes
         # (a QDockWidget put it on the whole panel, which was never the target).
-        dock.setTabToolTip(DOCK_DRAG_HINT)
+        dock.setTabToolTip(tr(DOCK_DRAG_HINT))
         self.dock_manager.addDockWidget(area, dock)
         return dock
 
@@ -1275,7 +1341,7 @@ class QtMainWindow(QMainWindow):
     def _apply_auth_visibility(self) -> None:
         signed_in = self.community_page.is_signed_in()
         self._set_activity_visible("Community", signed_in)
-        self.signin_button.setText("Sign out" if signed_in else "Sign in")
+        self.signin_button.setText(tr("Sign out") if signed_in else tr("Sign in"))
         self._update_identity_label(signed_in)
 
     def _update_identity_label(self, signed_in: bool) -> None:
@@ -1299,7 +1365,7 @@ class QtMainWindow(QMainWindow):
             name, email = None, None
         name = (name or "").strip()
         email = (email or "").strip()
-        self.identity_label.setText(name or email or "(unknown)")
+        self.identity_label.setText(name or email or tr("(unknown)"))
         self.identity_label.setToolTip(email)
         self.identity_label.show()
 
@@ -1333,7 +1399,7 @@ class QtMainWindow(QMainWindow):
         self.config.load()
         self._on_mode_changed()
         self.models_page.refresh()
-        self.set_status("Imported from the Windows app.")
+        self.set_status(tr("Imported from the Windows app."))
 
     # ----- updates ------------------------------------------------------------
 
@@ -1347,7 +1413,7 @@ class QtMainWindow(QMainWindow):
 
     def note_pending_update(self, pending: Any) -> None:
         self._pending_update = pending
-        self.update_button.setText("Restart to update")
+        self.update_button.setText(tr("Restart to update"))
         self.update_button.show()
 
     def note_update_info(self, info: Any) -> None:
@@ -1357,7 +1423,7 @@ class QtMainWindow(QMainWindow):
         if info is None:
             self.update_button.hide()
         else:
-            self.update_button.setText(f"Update to {info.version}")
+            self.update_button.setText(tr("Update to {version}", version=info.version))
             self.update_button.show()
 
     def _startup_update_check(self) -> None:
@@ -1438,7 +1504,7 @@ class QtMainWindow(QMainWindow):
         if settings.blocked:
             # The contract prefers saying so over going quiet — once per fetch,
             # never per case.
-            self.set_status(FEEDBACK_BLOCKED_STATUS)
+            self.set_status(tr(FEEDBACK_BLOCKED_STATUS))
 
         from ..community import notes as notes_store
 
@@ -1488,7 +1554,7 @@ class QtMainWindow(QMainWindow):
             self.model_update_button.hide()
             return
         _name, _installed, available, _info = self._model_update
-        self.model_update_button.setText(MODEL_UPDATE_BUTTON.format(version=available))
+        self.model_update_button.setText(tr(MODEL_UPDATE_BUTTON, version=available))
         self.model_update_button.show()
 
     def model_update_dialog(self) -> Any | None:
@@ -1546,7 +1612,7 @@ class QtMainWindow(QMainWindow):
 
     def _refresh_notes_button(self) -> None:
         notes = self._stored_notes()
-        self.notes_button.setText(NOTES_BUTTON.format(count=len(notes)))
+        self.notes_button.setText(tr(NOTES_BUTTON, count=len(notes)))
         self.notes_button.setVisible(bool(notes))
 
     def notes_dialog(self) -> Any | None:
@@ -1597,12 +1663,12 @@ class QtMainWindow(QMainWindow):
         column.setSpacing(6)
         self.theme_list = QListWidget(panel)
         self.theme_list.setObjectName("themeList")
-        self.theme_list.addItems(theme_names())
+        self._fill_theme_list()
         self.theme_list.setCurrentRow(self._theme_row(self.theme_name))
         # Connected last, like the combo: seeding the selection is not a choice.
-        self.theme_list.currentTextChanged.connect(self.set_theme)
+        self.theme_list.currentRowChanged.connect(self._on_theme_row_changed)
         column.addWidget(self.theme_list, 1)
-        self.theme_dock_edit_button = QPushButton("Edit theme…", panel)
+        self.theme_dock_edit_button = QPushButton(tr("Edit theme…"), panel)
         self.theme_dock_edit_button.clicked.connect(self._open_theme_editor)
         column.addWidget(self.theme_dock_edit_button)
 
@@ -1632,17 +1698,39 @@ class QtMainWindow(QMainWindow):
         names = theme_names()
         return names.index(name) if name in names else 0
 
+    # Both pickers show a translated name and carry the registry's own as data.
+
+    def _fill_theme_combo(self) -> None:
+        self.theme_combo.clear()
+        for name in theme_names():
+            self.theme_combo.addItem(_theme_text(name), name)
+        self.theme_combo.setCurrentIndex(self.theme_combo.findData(self.theme_name))
+
+    def _fill_theme_list(self) -> None:
+        self.theme_list.clear()
+        for name in theme_names():
+            item = QListWidgetItem(_theme_text(name), self.theme_list)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+
+    def _on_theme_combo_changed(self, _index: int) -> None:
+        name = self.theme_combo.currentData()
+        if name:
+            self.set_theme(name)
+
+    def _on_theme_row_changed(self, _row: int) -> None:
+        item = self.theme_list.currentItem()
+        if item is not None:
+            self.set_theme(item.data(Qt.ItemDataRole.UserRole))
+
     def refresh_theme_picker(self) -> None:
         """Re-read the theme registry into both pickers (the theme editor's hook)."""
         if hasattr(self, "theme_combo"):
             blocked = self.theme_combo.blockSignals(True)
-            self.theme_combo.clear()
-            self.theme_combo.addItems(theme_names())
+            self._fill_theme_combo()
             self.theme_combo.blockSignals(blocked)
         if hasattr(self, "theme_list"):
             blocked = self.theme_list.blockSignals(True)
-            self.theme_list.clear()
-            self.theme_list.addItems(theme_names())
+            self._fill_theme_list()
             self.theme_list.blockSignals(blocked)
         self._sync_theme_pickers()
 
@@ -1650,7 +1738,7 @@ class QtMainWindow(QMainWindow):
         """Point both pickers at the live theme without re-applying it."""
         if hasattr(self, "theme_combo"):
             blocked = self.theme_combo.blockSignals(True)
-            self.theme_combo.setCurrentText(self.theme_name)
+            self.theme_combo.setCurrentIndex(self.theme_combo.findData(self.theme_name))
             self.theme_combo.blockSignals(blocked)
         if hasattr(self, "theme_list"):
             blocked = self.theme_list.blockSignals(True)
@@ -1661,53 +1749,53 @@ class QtMainWindow(QMainWindow):
         # menuBar().addMenu(str) hands the QMenu back with Python ownership; the
         # menus have to be kept alive here or shiboken deletes them.
         self.menus: dict[str, Any] = {}
-        file_menu = self.menus["File"] = self.menuBar().addMenu("&File")
-        open_data = file_menu.addAction("Open data folder")
+        file_menu = self.menus["File"] = self.menuBar().addMenu(tr("&File"))
+        open_data = file_menu.addAction(tr("Open data folder"))
         open_data.triggered.connect(self._open_data_folder)
         file_menu.addSeparator()
-        quit_action = file_menu.addAction("Quit")
+        quit_action = file_menu.addAction(tr("Quit"))
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(self.close)
 
         toggle = self.serial_dock.toggleViewAction()
-        toggle.setText("Serial Monitor")
+        toggle.setText(tr("Serial Monitor"))
         toggle.setShortcut(QKeySequence("Ctrl+Shift+M"))  # not the Windows app's Ctrl+K: delete-to-end-of-line on Linux
-        self.menus["View"] = self.menuBar().addMenu("&View")
+        self.menus["View"] = self.menuBar().addMenu(tr("&View"))
         self.menus["View"].addAction(toggle)
         history_toggle = self.history_dock.toggleViewAction()
-        history_toggle.setText("Classification History")
+        history_toggle.setText(tr("Classification History"))
         self.menus["View"].addAction(history_toggle)
         catch_all_toggle = self.catch_all_dock.toggleViewAction()
-        catch_all_toggle.setText("Catch-All breakdown")
+        catch_all_toggle.setText(tr("Catch-All breakdown"))
         self.menus["View"].addAction(catch_all_toggle)
         help_toggle = self.help_dock.toggleViewAction()
-        help_toggle.setText("User Guide panel")
+        help_toggle.setText(tr("User Guide panel"))
         self.menus["View"].addAction(help_toggle)
         themes_toggle = self.themes_dock.toggleViewAction()
-        themes_toggle.setText("Themes")
+        themes_toggle.setText(tr("Themes"))
         self.menus["View"].addAction(themes_toggle)
         messages_toggle = self.messages_dock.toggleViewAction()
-        messages_toggle.setText("Messages")
+        messages_toggle.setText(tr("Messages"))
         self.menus["View"].addAction(messages_toggle)
         self.menus["View"].addSeparator()
         # The always-works escape hatch (Seth: floated the history panel and
         # couldn't get it back): drag-to-dock takes dexterity and has failed
         # users on more than one platform; one menu action can't.
-        redock = self.menus["View"].addAction("Re-dock panels")
+        redock = self.menus["View"].addAction(tr("Re-dock panels"))
         redock.triggered.connect(self._redock_panels)
 
-        self.menus["Help"] = self.menuBar().addMenu("&Help")
-        guide = self.menus["Help"].addAction("User Guide")
+        self.menus["Help"] = self.menuBar().addMenu(tr("&Help"))
+        guide = self.menus["Help"].addAction(tr("User Guide"))
         guide.setShortcut(QKeySequence.StandardKey.HelpContents)  # F1
         guide.triggered.connect(self.open_help)
-        check = self.menus["Help"].addAction("Check for updates…")
+        check = self.menus["Help"].addAction(tr("Check for updates…"))
         check.triggered.connect(lambda: self.open_update_dialog(check=True))
-        support = self.menus["Help"].addAction("Export support package…")
+        support = self.menus["Help"].addAction(tr("Export support package…"))
         support.triggered.connect(self._open_support_dialog)
         self.menus["Help"].addSeparator()
-        about = self.menus["Help"].addAction("About")
+        about = self.menus["Help"].addAction(tr("About"))
         about.triggered.connect(self._show_about)
-        license_action = self.menus["Help"].addAction("License")
+        license_action = self.menus["Help"].addAction(tr("License"))
         license_action.triggered.connect(self._show_license)
 
     # ----- navigation ---------------------------------------------------------
@@ -1797,15 +1885,15 @@ class QtMainWindow(QMainWindow):
             if template.id == active.id:
                 self.template_combo.setCurrentIndex(index)
                 break
-        self.template_hint.setText("Package-mode layout" if mode == "package" else "")
+        self.template_hint.setText(tr("Package-mode layout") if mode == "package" else "")
 
     def _template_busy(self) -> bool:
         """Templates swap the whole layout, so keep them out of a live run."""
         if not self._is_running:
             return False
         self.notify(
-            "Run in progress",
-            "Stop the run before changing sorting templates — switching one reassigns every slot.",
+            tr("Run in progress"),
+            tr("Stop the run before changing sorting templates — switching one reassigns every slot."),
         )
         return True
 
@@ -1816,7 +1904,7 @@ class QtMainWindow(QMainWindow):
         if self._template_busy() or self.config.activate_slot_template(target.id) is None:
             self._refresh_templates()  # snap the combo back to the active one
             return
-        self._after_template_change(f"Loaded sorting template “{target.name}”.")
+        self._after_template_change(tr("Loaded sorting template “{name}”.", name=target.name))
 
     def new_template(self) -> None:
         if self._template_busy():
@@ -1824,7 +1912,7 @@ class QtMainWindow(QMainWindow):
         mode = self.config.slot_template_mode()
         dialog = NewTemplateDialog(self.config, mode, self.config.active_slot_template(mode).name, self)
         if dialog.exec() and dialog.created is not None:
-            self._after_template_change(f"Created sorting template “{dialog.created.name}”.")
+            self._after_template_change(tr("Created sorting template “{name}”.", name=dialog.created.name))
 
     def edit_template(self) -> None:
         if self._template_busy():
@@ -1837,7 +1925,7 @@ class QtMainWindow(QMainWindow):
             parent=self,
         )
         if dialog.exec():
-            self._after_template_change("Sorting templates updated.")
+            self._after_template_change(tr("Sorting templates updated."))
 
     def _after_template_change(self, status: str) -> None:
         """Counters are per-layout: a slot may hold another headstamp now."""
@@ -1877,7 +1965,7 @@ class QtMainWindow(QMainWindow):
         reset = getattr(self.run_controller, "reset_package_counts", None)
         if reset is not None:
             reset()
-        self.set_status("Counters reset.")
+        self.set_status(tr("Counters reset."))
 
     def clear_slots(self) -> None:
         """Unassign every slot in the current run mode. The counts stay.
@@ -1886,16 +1974,16 @@ class QtMainWindow(QMainWindow):
         Catch-All panel drop its label-to-slot snapshot.
         """
         if self._is_running or self._manual_feeds:
-            self.notify("Sorting in progress", CLEAR_SLOTS_BUSY_TEXT)
+            self.notify(tr("Sorting in progress"), tr(CLEAR_SLOTS_BUSY_TEXT))
             return
         mode = self.config.slot_template_mode()
         template = self.config.active_slot_template(mode)
-        if not self.confirm(CLEAR_SLOTS_TITLE, CLEAR_SLOTS_TEXT.format(template=template.name)):
+        if not self.confirm(tr(CLEAR_SLOTS_TITLE), tr(CLEAR_SLOTS_TEXT, template=template.name)):
             return
         self.config.clear_slot_assignments(mode)
         self._refresh_sort_grid()
         self._post_assignment_changed()
-        self.set_status(f"Cleared every slot in sorting template “{template.name}”.")
+        self.set_status(tr("Cleared every slot in sorting template “{name}”.", name=template.name))
 
     def reset_catch_all_counts(self) -> None:
         """Zero slot 0 and the Catch-All breakdown. The other cards and the master count stay.
@@ -1915,7 +2003,7 @@ class QtMainWindow(QMainWindow):
         reset = getattr(self.run_controller, "reset_package_slot", None)
         if reset is not None:
             reset(0)
-        self.set_status("Catch-all counter reset.")
+        self.set_status(tr("Catch-all counter reset."))
 
     def assign_from_catch_all(self, key: str, slot: int | None = None) -> None:
         """Assign from the Catch-All panel.
@@ -1947,11 +2035,19 @@ class QtMainWindow(QMainWindow):
         self._refresh_sort_grid()
         if sharing:
             self.set_status(
-                f"{key} → Slot {placed}, sharing that bin. Cases already in the wheel still drop in the catch-all."
+                tr(
+                    "{name} → Slot {slot}, sharing that bin. Cases already in the wheel still drop in the catch-all.",
+                    name=key,
+                    slot=placed,
+                )
             )
             return
         self.set_status(
-            f"{key} → Slot {placed}. Put an empty bin there; cases already in the wheel still drop in the catch-all."
+            tr(
+                "{name} → Slot {slot}. Put an empty bin there; cases already in the wheel still drop in the catch-all.",
+                name=key,
+                slot=placed,
+            )
         )
 
     def reset_slot_count(self, slot: int) -> None:
@@ -1960,7 +2056,7 @@ class QtMainWindow(QMainWindow):
         if reset is not None:
             reset(int(slot))
         self.slot_grid.reset_slot(int(slot))
-        self.set_status(f"Reset counter for slot {slot}.")
+        self.set_status(tr("Reset counter for slot {slot}.", slot=slot))
 
     # ----- active-model mode --------------------------------------------------
 
@@ -1991,9 +2087,9 @@ class QtMainWindow(QMainWindow):
         ai_live = model is None or is_openai_model(model)
         self._set_activity_unavailable("Train", not train_live)
         self._set_activity_unavailable(AI_CONFIG_ACTIVITY, not ai_live)
-        self.sidebar_buttons["Train"].setToolTip(ACTIVITY_TOOLTIP_LIVE if train_live else TRAIN_TOOLTIP_MUTED)
+        self.sidebar_buttons["Train"].setToolTip(tr(ACTIVITY_TOOLTIP_LIVE) if train_live else tr(TRAIN_TOOLTIP_MUTED))
         self.sidebar_buttons[AI_CONFIG_ACTIVITY].setToolTip(
-            ACTIVITY_TOOLTIP_LIVE if ai_live else AI_CONFIG_TOOLTIP_MUTED
+            tr(ACTIVITY_TOOLTIP_LIVE) if ai_live else tr(AI_CONFIG_TOOLTIP_MUTED)
         )
 
     def _set_activity_unavailable(self, name: str, unavailable: bool) -> None:
@@ -2139,12 +2235,14 @@ class QtMainWindow(QMainWindow):
         panel). ``level=ERROR`` marks a failure; ``progress`` overrides the
         trailing-"…" inference of an in-progress line (see message_log.py).
         """
-        text = str(message)
+        # `known` catches what the run controller and the untranslated pages
+        # post in English; text the UI already translated passes straight through.
+        text = known(message if isinstance(message, str) else str(message))
         self.statusBar().showMessage(text)
         entry = self.status_log.add(text, level=level, progress=progress)
         # A file-only trail of what the operator was shown; the panel isn't saved.
         if not entry.progress:
-            log.debug("status [%s] %s", entry.level, entry.text)
+            log.debug("status [%s] %s", entry.level, source_text(text))
 
     def _in_status_message_area(self, pos: Any) -> bool:
         """Is ``pos`` (status-bar coordinates) left of every permanent widget?"""
@@ -2164,7 +2262,7 @@ class QtMainWindow(QMainWindow):
                 self.open_messages()
                 return True
             if kind == QEvent.Type.ToolTip and self._in_status_message_area(event.pos()):
-                QToolTip.showText(event.globalPos(), MESSAGES_HINT, self._status_bar)
+                QToolTip.showText(event.globalPos(), tr(MESSAGES_HINT), self._status_bar)
                 return True
         return super().eventFilter(watched, event)
 
@@ -2184,7 +2282,7 @@ class QtMainWindow(QMainWindow):
         self._update_sort_empty_state()
 
     def _camera_placeholder_text(self) -> str:
-        return f"{CAMERA_DEAD_TEXT} — {CAMERA_DEAD_LINK}"
+        return tr(CAMERA_DEAD_TEXT)
 
     def _paint_preview_placeholder(self) -> None:
         """A camera that isn't connected says so where the feed would be."""
@@ -2222,7 +2320,7 @@ class QtMainWindow(QMainWindow):
         if self.db is not None and classifier.uses_local_inference(self.db):
             text = local_inference.device_description()
         if text:
-            self.device_label.setText(f"Inference: {text}")
+            self.device_label.setText(tr("Inference: {device}", device=text))
             self.device_label.show()
         else:
             self.device_label.hide()
@@ -2255,16 +2353,16 @@ class QtMainWindow(QMainWindow):
         try:
             if self.camera.start_preview():
                 self._set_camera_indicator(
-                    f"Camera: connected ({self.camera.width}x{self.camera.height})",
+                    tr("Camera: connected ({width}x{height})", width=self.camera.width, height=self.camera.height),
                     connected=True,
                 )
             else:
                 # The red dot alone left the user with nowhere to go (JL).
-                self.bus.post("status/error", CAMERA_FAILED_STATUS)
-                self._set_camera_indicator("Camera: failed to start", connected=False)
+                self.bus.post("status/error", tr(CAMERA_FAILED_STATUS))
+                self._set_camera_indicator(tr("Camera: failed to start"), connected=False)
         except Exception as exc:
-            self.bus.post("status/error", f"Camera error: {exc} — pick a device in Settings → Camera.")
-            self._set_camera_indicator("Camera: error", connected=False)
+            self.bus.post("status/error", tr("Camera error: {error} — pick a device in Settings → Camera.", error=exc))
+            self._set_camera_indicator(tr("Camera: error"), connected=False)
 
     @staticmethod
     def frame_to_image(frame: np.ndarray) -> QImage:
@@ -2328,8 +2426,8 @@ class QtMainWindow(QMainWindow):
             )
 
         if not candidates:
-            self.set_status("No serial ports detected.")
-            self._set_serial_indicator("Serial: no ports", connected=False)
+            self.set_status(tr("No serial ports detected."))
+            self._set_serial_indicator(tr("Serial: no ports"), connected=False)
             return
 
         baud = int(self.config.serial.get("baud", 9600))
@@ -2337,7 +2435,7 @@ class QtMainWindow(QMainWindow):
 
         def _probe() -> tuple[Any, str] | tuple[None, None]:
             for port in candidates:
-                self.bus.post("status", f"Auto-connect: probing {port}…")
+                self.bus.post("status", tr("Auto-connect: probing {port}…", port=port))
                 self.bus.post("serial/note", f"probing {port} @ {baud}…")
                 broker = serial_broker.SerialBroker(
                     port=port,
@@ -2354,18 +2452,18 @@ class QtMainWindow(QMainWindow):
                 self.bus.post("serial/note", f"{port} did not handshake")
             return None, None
 
-        self.set_status(f"Auto-connecting to serial — {len(candidates)} port(s) to try…")
+        self.set_status(tr("Auto-connecting to serial — {count} port(s) to try…", count=len(candidates)))
         self.run_worker(
             _probe,
             on_done=self._finalize_auto_connect,
-            on_error=lambda exc: self.set_status(f"Auto-connect error: {exc}", level=ERROR),
+            on_error=lambda exc: self.set_status(tr("Auto-connect error: {error}", error=exc), level=ERROR),
         )
 
     def _finalize_auto_connect(self, result: tuple[Any, str] | tuple[None, None]) -> None:
         broker, port = result
         if broker is None or port is None:
-            self.set_status("No board responded on any port.")
-            self._set_serial_indicator("Serial: no board found", connected=False)
+            self.set_status(tr("No board responded on any port."))
+            self._set_serial_indicator(tr("Serial: no board found"), connected=False)
             return
         self._after_connect(broker, port)
 
@@ -2392,10 +2490,17 @@ class QtMainWindow(QMainWindow):
             self.config.serial["baud"] = baud
             self.config.save()
         self._set_serial_indicator(
-            f"Serial: connected ({port} @ {getattr(broker, 'baud', '?')}) — {broker.firmware_version}",
+            tr(
+                "Serial: connected ({port} @ {baud}) — {firmware}",
+                port=port,
+                baud=getattr(broker, "baud", "?"),
+                firmware=broker.firmware_version,
+            ),
             connected=True,
         )
-        self.set_status(f"{'Auto-connected' if source == 'auto' else 'Connected'} to {port}.")
+        self.set_status(
+            tr("Auto-connected to {port}.", port=port) if source == "auto" else tr("Connected to {port}.", port=port)
+        )
         self._rebuild_run_controller()
         # Pushed from the shared connect tail, so auto-connect and the Settings
         # page behave alike.
@@ -2404,8 +2509,8 @@ class QtMainWindow(QMainWindow):
             if settings:
                 self.run_worker(
                     lambda: broker.update_init_settings(settings),
-                    on_done=lambda _r: self.set_status(f"Connected to {port}. Init settings pushed."),
-                    on_error=lambda err: self.set_status(f"Init push failed: {err}", level=ERROR),
+                    on_done=lambda _r: self.set_status(tr("Connected to {port}. Init settings pushed.", port=port)),
+                    on_error=lambda err: self.set_status(tr("Init push failed: {error}", error=err), level=ERROR),
                 )
 
     def connect_serial(self, port: str | None = None) -> None:
@@ -2429,8 +2534,8 @@ class QtMainWindow(QMainWindow):
         if port is None:
             port = (self.config.serial.get("port") or "").strip()
         if not port:
-            self.set_status("No port selected.")
-            self._set_serial_indicator("Serial: no port selected", connected=False)
+            self.set_status(tr("No port selected."))
+            self._set_serial_indicator(tr("Serial: no port selected"), connected=False)
             return
 
         if port == EMULATED_PORT:
@@ -2443,7 +2548,7 @@ class QtMainWindow(QMainWindow):
         broker = serial_broker.SerialBroker(port=port, baud=baud, require_serial_ready=True)
         # As in the probe: a failed open should still leave a trace in the monitor.
         self._attach_serial_listeners(broker)
-        self.set_status(f"Connecting to {port}…")
+        self.set_status(tr("Connecting to {port}…", port=port))
 
         def _open() -> bool:
             if not broker.try_open():
@@ -2453,15 +2558,15 @@ class QtMainWindow(QMainWindow):
 
         def _done(opened: bool) -> None:
             if not opened:
-                self.set_status(f"Failed to open {port}.", level=ERROR)
-                self._set_serial_indicator(f"Serial: failed to open {port}", connected=False)
+                self.set_status(tr("Failed to open {port}.", port=port), level=ERROR)
+                self._set_serial_indicator(tr("Serial: failed to open {port}", port=port), connected=False)
                 return
             self._after_connect(broker, port, source="manual")
 
         self.run_worker(
             _open,
             on_done=_done,
-            on_error=lambda exc: self.set_status(f"Connect error: {exc}", level=ERROR),
+            on_error=lambda exc: self.set_status(tr("Connect error: {error}", error=exc), level=ERROR),
         )
 
     def _on_serial_disconnected(self, reason: Any = None) -> None:
@@ -2488,16 +2593,16 @@ class QtMainWindow(QMainWindow):
                 pass
 
         self._set_serial_indicator(
-            f"Serial: disconnected ({port})" if port else "Serial: disconnected",
+            tr("Serial: disconnected ({port})", port=port) if port else tr("Serial: disconnected"),
             connected=False,
         )
         self._update_run_buttons()
-        self.set_status(f"Serial disconnected — {detail}", level=ERROR)
+        self.set_status(tr("Serial disconnected — {detail}", detail=known(detail)), level=ERROR)
         if was_running:
             self.beep()
             # Same shape as the package halt: a modal, queued out of the drain
             # so it can't re-enter it.
-            QTimer.singleShot(0, self, lambda: self.notify(SERIAL_LOST_TITLE, SERIAL_LOST_TEXT))
+            QTimer.singleShot(0, self, lambda: self.notify(tr(SERIAL_LOST_TITLE), tr(SERIAL_LOST_TEXT)))
 
     # ----- run ----------------------------------------------------------------
 
@@ -2554,22 +2659,22 @@ class QtMainWindow(QMainWindow):
         """
         controller = self.run_controller
         if controller is None or self.broker is None:
-            self.set_status("Connect to the board first (Settings → Serial).")
+            self.set_status(tr("Connect to the board first (Settings → Serial)."))
             return None
         from ..community.notes import unacknowledged
 
         if unacknowledged(self._stored_notes()):
-            self.notify(NOTES_GATE_TITLE, NOTES_GATE_TEXT)
+            self.notify(tr(NOTES_GATE_TITLE), tr(NOTES_GATE_TEXT))
             return None
         if self._ai_credentials_missing():
             self.notify(
-                "AI not configured",
-                "Set the endpoint, API key and model on the AI Config page first.",
+                tr("AI not configured"),
+                tr("Set the endpoint, API key and model on the AI Config page first."),
             )
             return None
         problem = classifier.checkpoint_problem(self.db)
         if problem is not None:
-            self.notify("Model not ready", problem)
+            self.notify(tr("Model not ready"), known(problem))
             return None
         if classifier.uses_local_inference(self.db) and not self.ensure_torch(
             self.start_run,
@@ -2610,7 +2715,7 @@ class QtMainWindow(QMainWindow):
     def stop_run(self) -> None:
         if self.run_controller is not None:
             self.run_controller.stop()
-            self.set_status("Stopping…")
+            self.set_status(tr("Stopping…"))
 
     def manual_feed(self) -> None:
         controller = self._ready_to_sort()
@@ -2634,7 +2739,7 @@ class QtMainWindow(QMainWindow):
         self._set_running(False)
         # Terminal status, or whatever was in flight ("Stopping…",
         # "Classifying…") reads as stuck forever (Seth).
-        self.set_status("Run stopped.")
+        self.set_status(tr("Run stopped."))
 
     def _set_running(self, running: bool) -> None:
         self._is_running = running
@@ -2645,13 +2750,13 @@ class QtMainWindow(QMainWindow):
         running = self._is_running
         # A run that outlives its board still has to be stoppable.
         self.run_button.setEnabled(connected or running)
-        self.run_button.setText(RUN_STOP_TEXT if running else RUN_START_TEXT)
+        self.run_button.setText(tr(RUN_STOP_TEXT) if running else tr(RUN_START_TEXT))
         self._set_button_role(self.run_button, "danger" if running else "action")
         self.action_buttons["Manual feed"].setEnabled(connected and not running)
         # Needs no board: only a run or a manual feed locks the layout.
         self.clear_slots_button.setEnabled(not running and not self._manual_feeds)
         for button in (self.run_button, self.action_buttons["Manual feed"]):
-            button.setToolTip("" if connected else "Connect to the board first")
+            button.setToolTip("" if connected else tr("Connect to the board first"))
         # The Train page's Feed drives the same board.
         train_page = getattr(self, "train_page", None)
         if train_page is not None:
@@ -2673,7 +2778,7 @@ class QtMainWindow(QMainWindow):
         self._show_crop(payload.get("image"))
         confidence = float(payload.get("confidence", 0) or 0)
         floor = float(getattr(self.config, "run_confidence_floor", 0) or 0)
-        label = str(payload.get("label") or "(empty)")
+        label = str(payload.get("label") or tr("(empty)"))
         parent = payload.get("parent")
         self._current_result = (
             f"{parent} · {label}" if parent else label,
@@ -2711,26 +2816,28 @@ class QtMainWindow(QMainWindow):
     def _on_package_full(self, payload: Any) -> None:
         data = payload if isinstance(payload, dict) else {}
         self.beep()
-        self.set_status(f"Slot {data.get('slot')} batch full ({data.get('count')}). Reset it to refill.")
+        self.set_status(
+            tr("Slot {slot} batch full ({count}). Reset it to refill.", slot=data.get("slot"), count=data.get("count"))
+        )
 
     def _on_out_of_brass(self, payload: Any) -> None:
         data = payload if isinstance(payload, dict) else {}
         flushed = data.get("flushed", 0)
         self.beep()
         template = OUT_OF_BRASS_CONTINUOUS_STATUS if data.get("continuous") else OUT_OF_BRASS_STATUS
-        self.set_status(template.format(flushed=flushed))
+        self.set_status(tr(template, flushed=flushed))
 
     def _on_package_halt(self, payload: Any) -> None:
         label = (payload or {}).get("label") if isinstance(payload, dict) else None
         self.beep()
-        message = (
-            f"Run stopped — every slot for “{label or '?'}” is full. "
-            "Empty the bins, reset their counters, then Start again."
+        message = tr(
+            "Run stopped — every slot for “{name}” is full. Empty the bins, reset their counters, then Start again.",
+            name=label or "?",
         )
         self.set_status(message)
         # Operators rely on the dialog here, not just the status line. Queued
         # single-shot: a modal straight from a bus handler re-enters the drain.
-        QTimer.singleShot(0, self, lambda: self.notify("Package complete", message))
+        QTimer.singleShot(0, self, lambda: self.notify(tr("Package complete"), message))
 
     # ----- worker dispatch ----------------------------------------------------
 

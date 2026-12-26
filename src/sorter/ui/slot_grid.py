@@ -27,6 +27,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .i18n import tr
+
 COLUMNS = 3
 DEFAULT_SLOT_QUANTITY = 8
 CATCH_ALL_HINT = "Unclassified, below floor, unmapped"
@@ -48,7 +50,7 @@ class SlotCard(QFrame):
         column.setContentsMargins(10, 8, 10, 8)
         column.setSpacing(2)
 
-        self.title_label = QLabel("Catch-All" if slot_number == 0 else f"Slot #{slot_number}", self)
+        self.title_label = QLabel(tr("Catch-All") if slot_number == 0 else tr("Slot #{slot}", slot=slot_number), self)
         self.title_label.setObjectName("slotTitle")
 
         count_row = QHBoxLayout()
@@ -61,7 +63,7 @@ class SlotCard(QFrame):
         count_row.addWidget(self.count_label)
         count_row.addWidget(self.package_label)
         count_row.addStretch(1)
-        self.reset_button = QPushButton("⟲ Reset", self)
+        self.reset_button = QPushButton(tr("⟲ Reset"), self)
         self.reset_button.clicked.connect(lambda: self.reset_requested.emit(self.slot_number))
         self.reset_button.hide()
         count_row.addWidget(self.reset_button)
@@ -69,12 +71,12 @@ class SlotCard(QFrame):
         # Every assigned headstamp, always, in full: the card is how an
         # operator knows what is in the bin. It wraps and the card grows —
         # never elide or cap this list.
-        self.names_label = QLabel(CATCH_ALL_HINT if slot_number == 0 else EMPTY_HINT, self)
+        self.names_label = QLabel(tr(CATCH_ALL_HINT) if slot_number == 0 else tr(EMPTY_HINT), self)
         self.names_label.setObjectName("slotNames")
         self.names_label.setWordWrap(True)
         self.names_label.setAlignment(Qt.AlignmentFlag.AlignTop)
 
-        self.edit_hint = QLabel("🔍 Click for breakdown" if slot_number == 0 else "✎ Click to edit", self)
+        self.edit_hint = QLabel(tr("🔍 Click for breakdown") if slot_number == 0 else tr("✎ Click to edit"), self)
         self.edit_hint.setObjectName("slotEdit")
 
         column.addWidget(self.title_label)
@@ -86,7 +88,7 @@ class SlotCard(QFrame):
         if names:
             self.names_label.setText(", ".join(names))
         else:
-            self.names_label.setText(CATCH_ALL_HINT if self.slot_number == 0 else EMPTY_HINT)
+            self.names_label.setText(tr(CATCH_ALL_HINT) if self.slot_number == 0 else tr(EMPTY_HINT))
 
     def set_count(self, count: int) -> None:
         self.count_label.setText(str(count))

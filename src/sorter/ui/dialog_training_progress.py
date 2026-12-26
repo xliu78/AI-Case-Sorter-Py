@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..control.events import EventBus
+from .i18n import source_text, tr
 
 CONSOLE_LINES = 2000
 DEFAULT_LOG_NAME = "training.log"
@@ -76,11 +77,11 @@ class TrainingProgressDialog(QDialog):
         # Replaceable so a test can drive the close guard without a modal.
         self.confirm_close: Callable[[], bool] = self._ask_close
 
-        self.setWindowTitle(title)
+        self.setWindowTitle(tr(title))
         self.resize(720, 420)
 
         column = QVBoxLayout(self)
-        self.status_label = QLabel(STARTING_TEXT, self)
+        self.status_label = QLabel(tr(STARTING_TEXT), self)
         self.status_label.setWordWrap(True)
         column.addWidget(self.status_label)
 
@@ -99,18 +100,18 @@ class TrainingProgressDialog(QDialog):
         column.addWidget(self.console, 1)
 
         row = QHBoxLayout()
-        self.cancel_button = QPushButton("Cancel training", self)
+        self.cancel_button = QPushButton(tr("Cancel training"), self)
         self.cancel_button.setObjectName("danger")
         self.cancel_button.clicked.connect(self.cancel)
         row.addWidget(self.cancel_button)
         # "Send me the training log" is the usual next thing asked on Discord;
         # the run's log is on disk either way (training.manager), this is the
         # copy that ends up somewhere the user can find (issue #100).
-        self.save_button = QPushButton("Save log…", self)
+        self.save_button = QPushButton(tr("Save log…"), self)
         self.save_button.clicked.connect(self.save_log)
         row.addWidget(self.save_button)
         row.addStretch(1)
-        self.close_button = QPushButton("Close", self)
+        self.close_button = QPushButton(tr("Close"), self)
         self.close_button.setEnabled(False)
         self.close_button.clicked.connect(self.close)
         row.addWidget(self.close_button)
@@ -141,7 +142,7 @@ class TrainingProgressDialog(QDialog):
         """Broken out so a test can patch it instead of driving a real dialog —
         the same seam ``serial_monitor.save_to_file`` uses."""
         path, _filter = QFileDialog.getSaveFileName(
-            self, "Save training log", DEFAULT_LOG_NAME, f"{LOG_FILTER};;All files (*.*)"
+            self, tr("Save training log"), DEFAULT_LOG_NAME, f"{tr(LOG_FILTER)};;{tr('All files (*.*)')}"
         )
         return path
 
@@ -163,9 +164,14 @@ class TrainingProgressDialog(QDialog):
         data = payload if isinstance(payload, dict) else {}
         self._set_total(data.get("epochs"))
         self.status_label.setText(
-            f"Training {data.get('model', '')} — epochs={data.get('epochs')} "
-            f"classes={data.get('classes')} images={data.get('images')} "
-            f"device={data.get('device')}"
+            tr(
+                "Training {model} — epochs={epochs} classes={classes} images={images} device={device}",
+                model=data.get("model", ""),
+                epochs=data.get("epochs"),
+                classes=data.get("classes"),
+                images=data.get("images"),
+                device=data.get("device"),
+            )
         )
         self.append(f"[start] {data}")
 
@@ -177,7 +183,7 @@ class TrainingProgressDialog(QDialog):
             self._set_total(total)
         if isinstance(epoch, (int, float)):
             self.progress.setValue(int(epoch))
-        bits = [f"Epoch {epoch}/{total or self.progress.maximum() or '?'}"]
+        bits = [tr("Epoch {epoch}/{total}", epoch=epoch, total=total or self.progress.maximum() or "?")]
         for key, caption in (("train_loss", "train_loss"), ("train_acc", "train_acc"), ("val_acc", "val_acc")):
             value = data.get(key)
             if isinstance(value, (int, float)):
@@ -194,14 +200,14 @@ class TrainingProgressDialog(QDialog):
             self.append(f"[err] {line}")
 
     def _on_done(self, payload: Any) -> None:
-        self._terminal("Done", payload)
+        self._terminal(tr("Done"), payload)
 
     def _on_failed(self, payload: Any) -> None:
         data = payload if isinstance(payload, dict) else {}
-        self._terminal(f"Failed (rc={data.get('return_code')})", payload)
+        self._terminal(tr("Failed (rc={code})", code=data.get("return_code")), payload)
 
     def _on_cancelled(self, payload: Any) -> None:
-        self._terminal("Cancelled.", payload)
+        self._terminal(tr("Cancelled."), payload)
 
     def _set_total(self, total: Any) -> None:
         if isinstance(total, (int, float)) and int(total) > 0:
@@ -211,7 +217,8 @@ class TrainingProgressDialog(QDialog):
         self.final_payload = payload if isinstance(payload, dict) else None
         self.finished_run = True
         self.status_label.setText(label)
-        self.append(f"[{label.lower()}] {payload}")
+        # The console is the run's log, and is saved as one: English throughout.
+        self.append(f"[{source_text(label).lower()}] {payload}")
         if self.progress.maximum() == 0:
             # Nothing ever reported an epoch count; stop the busy animation.
             self.progress.setRange(0, 1)
@@ -223,12 +230,12 @@ class TrainingProgressDialog(QDialog):
 
     def cancel(self) -> None:
         self.cancel_button.setEnabled(False)
-        self.status_label.setText("Cancel requested…")
+        self.status_label.setText(tr("Cancel requested…"))
         self.on_cancel()
 
     def _ask_close(self) -> bool:
         return (
-            QMessageBox.question(self, CLOSE_WHILE_RUNNING_TITLE, CLOSE_WHILE_RUNNING_TEXT)
+            QMessageBox.question(self, tr(CLOSE_WHILE_RUNNING_TITLE), tr(CLOSE_WHILE_RUNNING_TEXT))
             == QMessageBox.StandardButton.Yes
         )
 

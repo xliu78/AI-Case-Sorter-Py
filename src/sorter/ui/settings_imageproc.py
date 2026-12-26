@@ -52,6 +52,7 @@ from ..hardware.image_proc import (
     region_from_pixels,
     region_to_pixels,
 )
+from .i18n import tr
 from .message_log import ERROR
 
 PRIMER_MODES: tuple[tuple[str, str], ...] = (
@@ -60,6 +61,7 @@ PRIMER_MODES: tuple[tuple[str, str], ...] = (
     ("Hide primer", "hide"),
 )
 DETECTION_MODES = (("Automatic", "hough"), ("Manual", "manual"), ("Hybrid", "hybrid"))
+REGION_FIELDS = (("x", "X"), ("y", "Y"), ("radius", "Radius"))
 LED_DEBOUNCE_MS = 500
 LED_RECAPTURE_DELAY_MS = 200
 MIN_PREVIEW_HEIGHT = 320
@@ -94,7 +96,7 @@ class _FramePreview(QLabel):
     source_clicked = Signal(int, int)
 
     def __init__(self, parent: QWidget) -> None:
-        super().__init__("No frame", parent)
+        super().__init__(tr("No frame"), parent)
         self._source = QPixmap()
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
@@ -282,10 +284,10 @@ class ImageProcSection(QWidget):
         row = QHBoxLayout()
         self.strategy_combo = QComboBox(self)
         for label, value in DETECTION_MODES:
-            self.strategy_combo.addItem(label, value)
-        row.addWidget(QLabel("Detection mode", self))
+            self.strategy_combo.addItem(tr(label), value)
+        row.addWidget(QLabel(tr("Detection mode"), self))
         row.addWidget(self.strategy_combo)
-        self.capture_button = QPushButton("Capture", self)
+        self.capture_button = QPushButton(tr("Capture"), self)
         self.capture_button.setObjectName("action")
         self.capture_button.clicked.connect(self.capture)
         row.addWidget(self.capture_button)
@@ -294,14 +296,14 @@ class ImageProcSection(QWidget):
         return row
 
     def _build_region_group(self) -> QGroupBox:
-        box = QGroupBox("Region (source pixels)", self)
+        box = QGroupBox(tr("Region (source pixels)"), self)
         row = QHBoxLayout(box)
         self.region_spins: dict[str, QSpinBox] = {}
-        for key in ("x", "y", "radius"):
+        for key, caption in REGION_FIELDS:
             spin = QSpinBox(box)
             spin.setSingleStep(1)
             spin.setKeyboardTracking(False)
-            label = QLabel(key.capitalize(), box)
+            label = QLabel(tr(caption), box)
             label.setBuddy(spin)
             row.addWidget(label)
             row.addWidget(spin)
@@ -315,7 +317,7 @@ class ImageProcSection(QWidget):
         has_region = strategy != "hough"
         self.region_group.setVisible(has_region)
         self.region_group.setEnabled(self._raw_frame is not None)
-        hint = "Click the raw preview to set the region centre."
+        hint = tr("Click the raw preview to set the region centre.")
         self.region_group.setToolTip(hint)
         self.raw_preview_label.setToolTip(hint if has_region else "")
         self.raw_preview_label.setCursor(
@@ -371,7 +373,7 @@ class ImageProcSection(QWidget):
     # ----- Hough group -----------------------------------------------------
 
     def _build_hough_group(self) -> QGroupBox:
-        box = QGroupBox("Configuration", self)
+        box = QGroupBox(tr("Configuration"), self)
         grid = QGridLayout(box)
         h = self._win.config.image_proc.get("hough", {})
 
@@ -406,10 +408,12 @@ class ImageProcSection(QWidget):
             int(self._win.config.image_proc.get("case_min_brightness", CASE_MIN_DISC_BRIGHTNESS))
         )
         self.case_floor_spin.setToolTip(
-            "End-of-run empty-nest check: a disc darker than this does not\n"
-            "count as a case. Capture the EMPTY nest, read its brightness in the\n"
-            "status line, set this above it — then capture a case and confirm it\n"
-            "reads clear of the floor."
+            tr(
+                "End-of-run empty-nest check: a disc darker than this does not\n"
+                "count as a case. Capture the EMPTY nest, read its brightness in the\n"
+                "status line, set this above it — then capture a case and confirm it\n"
+                "reads clear of the floor."
+            )
         )
 
         fields = (
@@ -423,7 +427,7 @@ class ImageProcSection(QWidget):
         )
         self._hough_controls: list[QWidget] = []
         for idx, (label, widget) in enumerate(fields):
-            caption = QLabel(label, box)
+            caption = QLabel(tr(label), box)
             grid.addWidget(caption, idx // 3, (idx % 3) * 2)
             grid.addWidget(widget, idx // 3, (idx % 3) * 2 + 1)
             widget.valueChanged.connect(self._on_hough_changed)
@@ -449,19 +453,19 @@ class ImageProcSection(QWidget):
     # ----- Primer group ------------------------------------------------------
 
     def _build_primer_group(self) -> QGroupBox:
-        box = QGroupBox("Primer mask", self)
+        box = QGroupBox(tr("Primer mask"), self)
         row = QHBoxLayout(box)
         ip = self._win.config.image_proc
 
         self.primer_mode_combo = QComboBox(box)
         for label, value in PRIMER_MODES:
-            self.primer_mode_combo.addItem(label, value)
+            self.primer_mode_combo.addItem(tr(label), value)
         saved_mode = ip.get("primer_mode", "hide")
         match = next((i for i, (_l, v) in enumerate(PRIMER_MODES) if v == saved_mode), 2)
         self.primer_mode_combo.setCurrentIndex(match)
         row.addWidget(self.primer_mode_combo)
 
-        row.addWidget(QLabel("Primer radius (px)", box))
+        row.addWidget(QLabel(tr("Primer radius (px)"), box))
         self.primer_radius_spin = QSpinBox(box)
         self.primer_radius_spin.setRange(1, 240)
         self.primer_radius_spin.setValue(int(ip.get("primer_radius", 135)))
@@ -483,7 +487,7 @@ class ImageProcSection(QWidget):
     # ----- LED group -----------------------------------------------------------
 
     def _build_led_group(self) -> QGroupBox:
-        box = QGroupBox("Camera LED brightness", self)
+        box = QGroupBox(tr("Camera LED brightness"), self)
         column = QVBoxLayout(box)
         init_settings = self._win.config.serial.get("init_settings", {})
         initial = int(init_settings.get("cameraledlevel", 130))
@@ -495,9 +499,9 @@ class ImageProcSection(QWidget):
 
         row = QFormLayout()
         self.led_value_label = QLabel(str(initial), box)
-        row.addRow("Value", self.led_value_label)
+        row.addRow(tr("Value"), self.led_value_label)
         column.addLayout(row)
-        column.addWidget(QLabel(f"(sends cameraledlevel:N once idle for {LED_DEBOUNCE_MS} ms)", box))
+        column.addWidget(QLabel(tr("(sends cameraledlevel:N once idle for {delay} ms)", delay=LED_DEBOUNCE_MS), box))
 
         self.led_slider.valueChanged.connect(self._on_led_changed)
         return box
@@ -521,15 +525,15 @@ class ImageProcSection(QWidget):
 
         broker = self._win.broker
         if broker is None or not getattr(broker, "is_connected", False):
-            self._win.set_status(f"Camera LED level = {value} (saved; not connected).")
+            self._win.set_status(tr("Camera LED level = {value} (saved; not connected).", value=value))
             return
         try:
             broker.send_command(f"cameraledlevel:{value}")
-            self._win.set_status(f"Camera LED level → {value}.")
+            self._win.set_status(tr("Camera LED level → {value}.", value=value))
             # Give the LED + camera a moment to settle, then show the new brightness.
             QTimer.singleShot(LED_RECAPTURE_DELAY_MS, self, self.capture)
         except Exception as exc:
-            self._win.set_status(f"LED send failed: {exc}", level=ERROR)
+            self._win.set_status(tr("LED send failed: {error}", error=exc), level=ERROR)
 
     # ----- preview ----------------------------------------------------------
 
@@ -553,14 +557,14 @@ class ImageProcSection(QWidget):
 
     def _on_captured(self, frame: np.ndarray | None) -> None:
         if frame is None:
-            self._win.set_status("No camera frame available.")
+            self._win.set_status(tr("No camera frame available."))
             return
         self._raw_frame = frame
         self._refresh_detection_controls()
         self._reprocess()
 
     def _on_capture_error(self, exc: Exception) -> None:
-        self._win.set_status(f"Capture failed: {exc}", level=ERROR)
+        self._win.set_status(tr("Capture failed: {error}", error=exc), level=ERROR)
 
     def _reprocess(self) -> None:
         """Re-run the pipeline against the last captured frame — no re-capture."""
@@ -575,9 +579,9 @@ class ImageProcSection(QWidget):
         disc = region if strategy == "manual" else detection
         if disc is None:
             message = (
-                "No circle detected in the selected region. Cropping to the region."
+                tr("No circle detected in the selected region. Cropping to the region.")
                 if strategy == "hybrid"
-                else "No circle detected within radius bounds."
+                else tr("No circle detected within radius bounds.")
             )
             self._win.set_status(message)
         else:
@@ -587,9 +591,16 @@ class ImageProcSection(QWidget):
             brightness = disc_brightness(self._raw_frame, disc)
             floor = int(cfg.get("case_min_brightness", CASE_MIN_DISC_BRIGHTNESS))
             self._win.set_status(
-                f"{'Manual region' if strategy == 'manual' else 'Detected circle'}: "
-                f"r={r:.0f} px at ({cx:.0f}, {cy:.0f}). "
-                f"Disc brightness {brightness:.0f} (case floor {floor})."
+                tr(
+                    "Manual region: r={r} px at ({x}, {y}). Disc brightness {brightness} (case floor {floor})."
+                    if strategy == "manual"
+                    else "Detected circle: r={r} px at ({x}, {y}). Disc brightness {brightness} (case floor {floor}).",
+                    r=f"{r:.0f}",
+                    x=f"{cx:.0f}",
+                    y=f"{cy:.0f}",
+                    brightness=f"{brightness:.0f}",
+                    floor=floor,
+                )
             )
 
         cropped = apply_primer_mask(cropped, cfg.get("primer_mode", "none"), int(cfg.get("primer_radius", 0)))

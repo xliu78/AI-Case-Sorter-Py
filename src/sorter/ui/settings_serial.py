@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 from ..hardware import serial_broker
 from ..hardware.serial_emulator import EMULATED_PORT, EmulatorBroker
 from ..hardware.serial_log import SERIAL_LOG_PREFIX
+from .i18n import known, tr
 from .message_log import ERROR
 
 BAUD_CHOICES = (9600, 19200, 38400, 57600, 115200)
@@ -103,7 +104,7 @@ class SerialSection(QWidget):
     # ----- connection ----------------------------------------------------------
 
     def _build_connection_group(self) -> QGroupBox:
-        box = QGroupBox("Connection", self)
+        box = QGroupBox(tr("Connection"), self)
         column = QVBoxLayout(box)
 
         ser_cfg = self._win.config.serial
@@ -125,33 +126,36 @@ class SerialSection(QWidget):
         self.probe_timeout_spin.setSingleStep(0.5)
         self.probe_timeout_spin.setValue(float(ser_cfg.get("handshake_timeout_s", 4.0)))
         self.probe_timeout_spin.valueChanged.connect(self._on_probe_timeout_changed)
-        form.addRow("Port", self.port_combo)
-        form.addRow("Baud", self.baud_combo)
-        form.addRow("Probe timeout (s)", self.probe_timeout_spin)
+        form.addRow(tr("Port"), self.port_combo)
+        form.addRow(tr("Baud"), self.baud_combo)
+        form.addRow(tr("Probe timeout (s)"), self.probe_timeout_spin)
         column.addLayout(form)
 
-        self.init_on_startup_check = QCheckBox("Initialize these settings on startup", box)
+        self.init_on_startup_check = QCheckBox(tr("Initialize these settings on startup"), box)
         self.init_on_startup_check.setChecked(bool(ser_cfg.get("init_on_startup", False)))
         self.init_on_startup_check.toggled.connect(self._on_init_on_startup_toggled)
         column.addWidget(self.init_on_startup_check)
 
-        self.log_traffic_check = QCheckBox("Log serial traffic to a file", box)
+        self.log_traffic_check = QCheckBox(tr("Log serial traffic to a file"), box)
         self.log_traffic_check.setToolTip(
-            f"Writes every line sent and received to logs/{SERIAL_LOG_PREFIX}<date-time>.log "
-            "in the data folder (File → Open data folder). Takes effect immediately."
+            tr(
+                "Writes every line sent and received to logs/{prefix}<date-time>.log in the "
+                "data folder (File → Open data folder). Takes effect immediately.",
+                prefix=SERIAL_LOG_PREFIX,
+            )
         )
         self.log_traffic_check.setChecked(bool(ser_cfg.get("log_traffic", False)))
         self.log_traffic_check.toggled.connect(self._on_log_traffic_toggled)
         column.addWidget(self.log_traffic_check)
 
         buttons = QHBoxLayout()
-        self.connect_button = QPushButton("Connect", box)
+        self.connect_button = QPushButton(tr("Connect"), box)
         self.connect_button.setObjectName("action")
         self.connect_button.clicked.connect(self.connect_port)
-        self.disconnect_button = QPushButton("Disconnect", box)
+        self.disconnect_button = QPushButton(tr("Disconnect"), box)
         self.disconnect_button.setObjectName("danger")
         self.disconnect_button.clicked.connect(self.disconnect_port)
-        refresh = QPushButton("Refresh ports", box)
+        refresh = QPushButton(tr("Refresh ports"), box)
         refresh.clicked.connect(self.refresh_ports)
         buttons.addWidget(self.connect_button)
         buttons.addWidget(self.disconnect_button)
@@ -159,7 +163,7 @@ class SerialSection(QWidget):
         # The traffic log lives in the bottom dock, and this page should say
         # so — a user configuring serial is exactly the one who wants to watch
         # it (JL).
-        self.monitor_button = QPushButton("Open serial monitor ↗", box)
+        self.monitor_button = QPushButton(tr("Open serial monitor ↗"), box)
         self.monitor_button.clicked.connect(self._open_monitor)
         buttons.addWidget(self.monitor_button)
         buttons.addStretch(1)
@@ -202,8 +206,8 @@ class SerialSection(QWidget):
         self._stop_current_broker()
         port = self.port_combo.currentText().strip()
         if not port:
-            win.set_status("No port selected.")
-            win._set_serial_indicator("Serial: no port selected", connected=False)
+            win.set_status(tr("No port selected."))
+            win._set_serial_indicator(tr("Serial: no port selected"), connected=False)
             return
 
         if port == EMULATED_PORT:
@@ -221,7 +225,7 @@ class SerialSection(QWidget):
         # trace in the serial dock (mirrors the auto-connect probe).
         win._attach_serial_listeners(broker)
         self.connect_button.setEnabled(False)
-        win.set_status(f"Connecting to {port}…")
+        win.set_status(tr("Connecting to {port}…", port=port))
 
         def _open() -> bool:
             if not broker.try_open():
@@ -232,8 +236,8 @@ class SerialSection(QWidget):
         def _done(opened: bool) -> None:
             self.connect_button.setEnabled(True)
             if not opened:
-                win.set_status(f"Failed to open {port}.", level=ERROR)
-                win._set_serial_indicator(f"Serial: failed to open {port}", connected=False)
+                win.set_status(tr("Failed to open {port}.", port=port), level=ERROR)
+                win._set_serial_indicator(tr("Serial: failed to open {port}", port=port), connected=False)
                 return
             self._finish_connect(broker, port)
 
@@ -241,7 +245,7 @@ class SerialSection(QWidget):
 
     def _on_connect_error(self, exc: Exception) -> None:
         self.connect_button.setEnabled(True)
-        self._win.set_status(f"Connect error: {exc}", level=ERROR)
+        self._win.set_status(tr("Connect error: {error}", error=exc), level=ERROR)
 
     def _finish_connect(self, broker: Any, port: str) -> None:
         # _after_connect owns the init-on-startup push (shared with auto-connect).
@@ -251,8 +255,8 @@ class SerialSection(QWidget):
     def disconnect_port(self) -> None:
         win = self._win
         self._stop_current_broker()
-        win._set_serial_indicator("Serial: disconnected", connected=False)
-        win.set_status("Serial disconnected.")
+        win._set_serial_indicator(tr("Serial: disconnected"), connected=False)
+        win.set_status(tr("Serial disconnected."))
         self._update_connection_state()
 
     def _stop_current_broker(self) -> None:
@@ -313,26 +317,26 @@ class SerialSection(QWidget):
     # ----- sort arm --------------------------------------------------------------
 
     def _build_sort_arm_group(self) -> QGroupBox:
-        box = QGroupBox("Sort arm", self)
+        box = QGroupBox(tr("Sort arm"), self)
         grid = QGridLayout(box)
         ser_cfg = self._win.config.serial
         init_settings = ser_cfg.get("init_settings", {})
 
-        grid.addWidget(QLabel("Slot count", box), 0, 0)
+        grid.addWidget(QLabel(tr("Slot count"), box), 0, 0)
         self.slot_count_spin = QSpinBox(box)
         self.slot_count_spin.setRange(1, 64)
         self.slot_count_spin.setValue(int(ser_cfg.get("slot_quantity", 8)))
         self.slot_count_spin.valueChanged.connect(self._on_slot_count_changed)
         grid.addWidget(self.slot_count_spin, 0, 1)
 
-        grid.addWidget(QLabel("Sort slot steps", box), 0, 2)
+        grid.addWidget(QLabel(tr("Sort slot steps"), box), 0, 2)
         self.sort_steps_spin = QSpinBox(box)
         self.sort_steps_spin.setRange(0, 9999)
         self.sort_steps_spin.setValue(int(init_settings.get("sortsteps", 20)))
         self.sort_steps_spin.valueChanged.connect(lambda v: self._on_init_value_changed("sortsteps", v))
         grid.addWidget(self.sort_steps_spin, 0, 3)
 
-        grid.addWidget(QLabel("Sort to slot", box), 1, 0)
+        grid.addWidget(QLabel(tr("Sort to slot"), box), 1, 0)
         self.sort_to_spin = QSpinBox(box)
         self.sort_to_spin.setRange(0, 64)
         self.sort_to_spin.setValue(0)
@@ -342,7 +346,7 @@ class SerialSection(QWidget):
         self.sort_to_spin.valueChanged.connect(self._on_sort_to_changed)
         self._sort_to_ready = True
 
-        self.home_button = QPushButton("Home sorter (sortto:0)", box)
+        self.home_button = QPushButton(tr("Home sorter (sortto:0)"), box)
         self.home_button.clicked.connect(self._home_sorter)
         grid.addWidget(self.home_button, 1, 2, 1, 2)
         return box
@@ -361,7 +365,7 @@ class SerialSection(QWidget):
         win = self._win
         broker = win.broker
         if broker is None or not getattr(broker, "is_connected", False):
-            win.set_status(f"Sort to {value}: not connected.")
+            win.set_status(tr("Sort to {slot}: not connected.", slot=value))
             return
         broker.move_sorter_to_slot(int(value))
         win.set_status(f"sortto:{value}")
@@ -370,7 +374,7 @@ class SerialSection(QWidget):
         win = self._win
         broker = win.broker
         if broker is None or not getattr(broker, "is_connected", False):
-            win.notify("Not connected", "Connect to the board first.")
+            win.notify(tr("Not connected"), tr("Connect to the board first."))
             return
         broker.move_sorter_to_slot(0)
         # Bypass the valueChanged handler so resetting the spinbox doesn't
@@ -378,12 +382,12 @@ class SerialSection(QWidget):
         self._sort_to_ready = False
         self.sort_to_spin.setValue(0)
         self._sort_to_ready = True
-        win.set_status("Homed sorter (sortto:0).")
+        win.set_status(tr("Homed sorter (sortto:0)."))
 
     # ----- board init settings --------------------------------------------------
 
     def _build_init_group(self) -> QGroupBox:
-        box = QGroupBox("Board init settings", self)
+        box = QGroupBox(tr("Board init settings"), self)
         grid = QGridLayout(box)
         init_settings = self._win.config.serial.get("init_settings", {})
 
@@ -393,14 +397,14 @@ class SerialSection(QWidget):
             spin.setValue(int(init_settings.get(key, default)))
             spin.valueChanged.connect(lambda value, k=key: self._on_init_value_changed(k, value))
             row, col = idx // 3, (idx % 3) * 2
-            grid.addWidget(QLabel(label, box), row, col)
+            grid.addWidget(QLabel(tr(label), box), row, col)
             grid.addWidget(spin, row, col + 1)
             self._init_widgets[key] = spin
 
         buttons = QHBoxLayout()
-        self.get_config_button = QPushButton("Get config from board", box)
+        self.get_config_button = QPushButton(tr("Get config from board"), box)
         self.get_config_button.clicked.connect(self.fetch_board_config)
-        self.push_button = QPushButton("Push to board", box)
+        self.push_button = QPushButton(tr("Push to board"), box)
         self.push_button.clicked.connect(self.push_to_board)
         buttons.addWidget(self.get_config_button)
         buttons.addWidget(self.push_button)
@@ -419,15 +423,15 @@ class SerialSection(QWidget):
         win = self._win
         broker = win.broker
         if broker is None or not getattr(broker, "is_connected", False):
-            win.notify("Not connected", "Connect to the board first.")
+            win.notify(tr("Not connected"), tr("Connect to the board first."))
             return
-        win.set_status("Requesting config from board…")
+        win.set_status(tr("Requesting config from board…"))
         win.run_worker(broker.get_config, on_done=self._apply_board_config, on_error=self._on_board_error)
 
     def _apply_board_config(self, payload: dict[str, Any] | None) -> None:
         win = self._win
         if not payload:
-            win.set_status("Board returned no config.")
+            win.set_status(tr("Board returned no config."))
             return
         applied = 0
         for key, value in payload.items():
@@ -444,39 +448,39 @@ class SerialSection(QWidget):
                     applied += 1
                 except (TypeError, ValueError):
                     pass
-        win.set_status(f"Loaded {applied} value(s) from board.")
+        win.set_status(tr("Loaded {count} value(s) from board.", count=applied))
 
     def push_to_board(self) -> None:
         win = self._win
         broker = win.broker
         if broker is None or not getattr(broker, "is_connected", False):
-            win.notify("Not connected", "Connect to the board first.")
+            win.notify(tr("Not connected"), tr("Connect to the board first."))
             return
-        win.set_status("Pushing init settings to board…")
+        win.set_status(tr("Pushing init settings to board…"))
         settings = dict(win.config.serial.get("init_settings", {}))
         win.run_worker(
             lambda: broker.update_init_settings(settings),
-            on_done=lambda _r: win.set_status("Init settings pushed."),
+            on_done=lambda _r: win.set_status(tr("Init settings pushed.")),
             on_error=self._on_board_error,
         )
 
     def _on_board_error(self, exc: Exception) -> None:
-        self._win.notify("Serial error", str(exc))
+        self._win.notify(tr("Serial error"), known(str(exc)))
 
     # ----- airdrop -----------------------------------------------------------------
 
     def _build_airdrop_group(self) -> QGroupBox:
-        box = QGroupBox("Airdrop configuration", self)
+        box = QGroupBox(tr("Airdrop configuration"), self)
         row = QHBoxLayout(box)
         init_settings = self._win.config.serial.get("init_settings", {})
 
-        self.airdrop_enabled_check = QCheckBox("Airdrop enabled", box)
+        self.airdrop_enabled_check = QCheckBox(tr("Airdrop enabled"), box)
         self.airdrop_enabled_check.setChecked(bool(int(init_settings.get("airdropenabled", 0))))
         self.airdrop_enabled_check.toggled.connect(self._on_airdrop_enabled_toggled)
         row.addWidget(self.airdrop_enabled_check)
 
         for label, key, lo, hi, default in AIRDROP_FIELDS:
-            row.addWidget(QLabel(label, box))
+            row.addWidget(QLabel(tr(label), box))
             spin = QSpinBox(box)
             spin.setRange(lo, hi)
             spin.setValue(int(init_settings.get(key, default)))
@@ -504,11 +508,11 @@ class SerialSection(QWidget):
         self._win.config.save()
         serial_log = self._win.serial_log
         if serial_log.set_enabled(checked) and serial_log.path is not None:
-            self._win.set_status(f"Logging serial traffic to logs/{serial_log.path.name}.")
+            self._win.set_status(tr("Logging serial traffic to logs/{file}.", file=serial_log.path.name))
         elif checked:
-            self._win.set_status("Couldn't open the serial log file; serial traffic is not being logged.")
+            self._win.set_status(tr("Couldn't open the serial log file; serial traffic is not being logged."))
         else:
-            self._win.set_status("Serial traffic logging stopped.")
+            self._win.set_status(tr("Serial traffic logging stopped."))
 
 
 def build_serial_section(win: Any) -> SerialSection:

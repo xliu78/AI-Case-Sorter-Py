@@ -73,15 +73,14 @@ from PySide6.QtWidgets import (
 from ..control.catch_all import (
     BELOW_FLOOR,
     EMPTY_KEY,
+    REASON_LABELS,
     CatchAllBucket,
     CatchAllTally,
-    assigned_session_line,
     fixed_by_assignment,
     percent,
-    reason_summary,
-    reason_tooltip,
 )
 from .formatting import escape_mnemonic
+from .i18n import tr
 
 COLUMNS = ("#", "Headstamp", "Count", "Share", "Reason")
 COL_RANK, COL_NAME, COL_COUNT, COL_SHARE, COL_REASON = range(5)
@@ -205,7 +204,56 @@ def _load_routing(config: Any) -> _Routing:
 def _summary(tally: CatchAllTally) -> str:
     caught = tally.catch_all_total
     total = tally.total
-    return f"{caught} in catch-all of {total} sorted ({percent(caught, total)}%)"
+    return tr(
+        "{caught} in catch-all of {total} sorted ({percent}%)",
+        caught=caught,
+        total=total,
+        percent=percent(caught, total),
+    )
+
+
+def _key_text(key: str) -> str:
+    """A bucket's name as shown: a headstamp as it is, the no-label bucket translated."""
+    return tr(EMPTY_KEY) if key == EMPTY_KEY else key
+
+
+# The three below word ``control.catch_all``'s reason_summary, reason_tooltip
+# and assigned_session_line in the interface language; the English is the same.
+
+
+def _reasons(bucket: CatchAllBucket) -> list[tuple[str, int]]:
+    ordered = sorted(bucket.reasons.items(), key=lambda item: (-item[1], item[0]))
+    return [(tr(REASON_LABELS.get(reason, reason)), count) for reason, count in ordered]
+
+
+def _reason_summary(bucket: CatchAllBucket) -> str:
+    reasons = _reasons(bucket)
+    if len(reasons) == 1:
+        return reasons[0][0]
+    return ", ".join(f"{label} {count}" for label, count in reasons)
+
+
+def _reason_tooltip(bucket: CatchAllBucket) -> str:
+    lines = [f"{label}: {count}" for label, count in _reasons(bucket)]
+    if bucket.children:
+        children = sorted(bucket.children.items(), key=lambda item: (-item[1], item[0].casefold()))
+        lines += ["", tr("Labels:"), *(f"{name}: {count}" for name, count in children)]
+    return "\n".join(lines)
+
+
+def _session_line(entries: list[tuple[str, list[int], int]]) -> str:
+    parts: list[str] = []
+    for key, slots, count in entries:
+        if not slots or count <= 0:
+            continue
+        where = ", ".join(f"#{slot}" for slot in slots)
+        if parts:
+            parts.append(f"{_key_text(key)} → {where} ({count})")
+        else:
+            parts.append(
+                tr("{name} → {slots} ({count} already in bin 0)", name=_key_text(key), slots=where, count=count)
+            )
+    return tr("Assigned this session: {assignments}", assignments=", ".join(parts)) if parts else ""
 
 
 _TOP_TEXT = "Top 10"
@@ -284,16 +332,16 @@ class CatchAllView(QWidget):
         modes.setSpacing(6)
         self._mode_group = QButtonGroup(self)
         self._mode_group.setExclusive(True)
-        self.top_ten_button = self._mode_button(_TOP_TEXT)
-        self.all_button = self._mode_button(_ALL_TEXT)
+        self.top_ten_button = self._mode_button(tr(_TOP_TEXT))
+        self.all_button = self._mode_button(tr(_ALL_TEXT))
         self._mode_group.addButton(self.top_ten_button, _MODE_TOP)
         self._mode_group.addButton(self.all_button, _MODE_ALL)
         self.top_ten_button.setChecked(True)
         self._mode_group.idToggled.connect(self._on_mode_toggled)
         # Plain button, same styling as the dashboard's Reset counts. Assign
         # is the only #action control on this panel.
-        self.reset_button = QPushButton(_RESET_TEXT, self)
-        self.reset_button.setToolTip(_RESET_TIP)
+        self.reset_button = QPushButton(tr(_RESET_TEXT), self)
+        self.reset_button.setToolTip(tr(_RESET_TIP))
         self.reset_button.clicked.connect(self._reset_catch_all)
         modes.addWidget(self.reset_button)
         modes.addStretch(1)
@@ -308,7 +356,7 @@ class CatchAllView(QWidget):
 
         self.table = QTableWidget(0, len(COLUMNS), self)
         self.table.setObjectName("catchAllTable")
-        self.table.setHorizontalHeaderLabels(list(COLUMNS))
+        self.table.setHorizontalHeaderLabels([tr(name) for name in COLUMNS])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -334,14 +382,14 @@ class CatchAllView(QWidget):
 
         bar = QHBoxLayout()
         bar.addStretch(1)
-        self.add_button = QPushButton(_ADD_TEXT, self)
+        self.add_button = QPushButton(tr(_ADD_TEXT), self)
         self.add_button.setObjectName("catchAllAdd")
         add_menu = QMenu(self.add_button)
         add_menu.aboutToShow.connect(self._sync_add_menu)
         add_menu.aboutToHide.connect(self._on_add_menu_about_to_hide)
         self.add_button.setMenu(add_menu)
         bar.addWidget(self.add_button)
-        self.assign_button = QPushButton("Assign to empty slot", self)
+        self.assign_button = QPushButton(tr("Assign to empty slot"), self)
         self.assign_button.setObjectName("action")
         self.assign_button.clicked.connect(self._assign_selected)
         bar.addWidget(self.assign_button)
@@ -499,7 +547,7 @@ class CatchAllView(QWidget):
             if bucket is None or not slots:
                 continue
             entries.append((key, slots, fixed_by_assignment(bucket)))
-        text = assigned_session_line(entries)
+        text = _session_line(entries)
         self._set_text(self.assigned_label, text)
         self._set_shown(self.assigned_label, bool(text))
 
@@ -581,13 +629,13 @@ class CatchAllView(QWidget):
                 _RowPaint(
                     texts=(
                         str(rank),
-                        bucket.key,
+                        _key_text(bucket.key),
                         str(bucket.count),
                         f"{percent(bucket.count, caught)}%",
-                        reason_summary(bucket),
+                        _reason_summary(bucket),
                     ),
                     key=bucket.key,
-                    tip=reason_tooltip(bucket),
+                    tip=_reason_tooltip(bucket),
                     selectable=True,
                     reason_color=warning if below_only else None,
                     muted_color=None,
@@ -595,7 +643,7 @@ class CatchAllView(QWidget):
             )
         other_keys, other_cases = other
         if other_keys:
-            phrase = f"Other: {other_keys} headstamps, {other_cases} cases"
+            phrase = tr("Other: {headstamps} headstamps, {cases} cases", headstamps=other_keys, cases=other_cases)
             specs.append(
                 _RowPaint(
                     texts=("", phrase, str(other_cases), f"{percent(other_cases, caught)}%", ""),
@@ -743,13 +791,22 @@ class CatchAllView(QWidget):
 
     def _routed_tip(self, key: str, bucket: CatchAllBucket, assigned: list[int]) -> str:
         where = ", ".join(f"#{slot}" for slot in assigned)
-        noun = "slot" if len(assigned) == 1 else "slots"
+        single = len(assigned) == 1
         if set(bucket.reasons) == {BELOW_FLOOR}:
-            return (
-                f"{key} is already routed to {noun} {where}. These cases were below the "
+            return tr(
+                "{name} is already routed to slot {slots}. These cases were below the "
                 "confidence floor, so they stayed in the catch-all."
+                if single
+                else "{name} is already routed to slots {slots}. These cases were below the "
+                "confidence floor, so they stayed in the catch-all.",
+                name=key,
+                slots=where,
             )
-        return f"{key} is already routed to {noun} {where}."
+        return tr(
+            "{name} is already routed to slot {slots}." if single else "{name} is already routed to slots {slots}.",
+            name=key,
+            slots=where,
+        )
 
     def _apply_assign_button(self, enabled: bool, text: str, tip: str) -> None:
         self._set_enabled(self.assign_button, enabled)
@@ -794,16 +851,18 @@ class CatchAllView(QWidget):
             action.triggered.connect(lambda _checked=False, chosen=slot: self._add_selected_to_slot(chosen))
 
     def _update_button(self) -> None:
-        button_text = "Assign to empty slot"
+        button_text = tr("Assign to empty slot")
         key = self._selected_key
         bucket = self._bucket(key) if key else None
         if key is None or bucket is None:
-            self._apply_assign_button(False, button_text, _SELECT_TIP)
-            self._apply_add_button(False, _SELECT_TIP)
+            self._apply_assign_button(False, button_text, tr(_SELECT_TIP))
+            self._apply_add_button(False, tr(_SELECT_TIP))
             return
         if not self._known(key):
-            self._apply_assign_button(False, escape_mnemonic(f"Assign {key} to empty slot"), _UNKNOWN_TIP)
-            self._apply_add_button(False, _UNKNOWN_TIP)
+            self._apply_assign_button(
+                False, escape_mnemonic(tr("Assign {name} to empty slot", name=_key_text(key))), tr(_UNKNOWN_TIP)
+            )
+            self._apply_add_button(False, tr(_UNKNOWN_TIP))
             return
         assigned = self._assigned_slots(key)
         if assigned:
@@ -813,17 +872,24 @@ class CatchAllView(QWidget):
             return
         empty = self._routing().empty
         if empty is None:
-            self._apply_assign_button(False, escape_mnemonic(f"Assign {key} to empty slot"), "No empty slot left.")
+            self._apply_assign_button(
+                False,
+                escape_mnemonic(tr("Assign {name} to empty slot", name=_key_text(key))),
+                tr("No empty slot left."),
+            )
         else:
             self._apply_assign_button(
                 True,
-                escape_mnemonic(f"Assign {key} to empty slot #{empty}"),
-                f"Put an empty bin in slot {empty}. Cases already in the wheel still drop in the catch-all.",
+                escape_mnemonic(tr("Assign {name} to empty slot #{slot}", name=_key_text(key), slot=empty)),
+                tr(
+                    "Put an empty bin in slot {slot}. Cases already in the wheel still drop in the catch-all.",
+                    slot=empty,
+                ),
             )
         if not self._routing().occupied:
-            self._apply_add_button(False, _NO_OCCUPIED_TIP)
+            self._apply_add_button(False, tr(_NO_OCCUPIED_TIP))
             return
-        self._apply_add_button(True, _ADD_TIP)
+        self._apply_add_button(True, tr(_ADD_TIP))
 
     def _finish_assign(self, key: str) -> None:
         # The bus event that drops the cache has not been drained yet, and
