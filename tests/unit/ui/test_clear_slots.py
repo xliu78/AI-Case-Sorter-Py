@@ -160,3 +160,30 @@ def test_a_manual_feed_disables_it_until_the_last_cycle_ends(seeded, config, mon
     releases[1].set()
     assert drain_until(seeded, lambda: seeded._manual_feeds == 0)
     assert seeded.clear_slots_button.isEnabled()
+
+
+def test_the_button_does_not_widen_the_sort_page(seeded, qapp) -> None:
+    """The page's minimum width is what puts Start behind a horizontal scrollbar."""
+    seeded.show()
+    page = seeded._pages_by_name["Sort"]
+
+    def minimum_width() -> int:
+        qapp.processEvents()
+        return page.minimumSizeHint().width()
+
+    shown = minimum_width()
+    assert seeded.clear_slots_button.isVisible()
+    assert seeded.clear_slots_button.width() >= seeded.clear_slots_button.sizeHint().width()
+    seeded.clear_slots_button.hide()
+
+    assert shown <= minimum_width()
+
+
+def test_the_slot_buttons_are_in_view_at_the_default_window_size(seeded, qapp) -> None:
+    """No horizontal scrolling to reach them, whatever the widest page needs."""
+    seeded.resize(1024, 768)  # what run_app opens at
+    seeded.show()
+    qapp.processEvents()
+
+    for button in (seeded.assign_by_headstamp_button, seeded.clear_slots_button):
+        assert button.visibleRegion().boundingRect() == button.rect(), button.text()

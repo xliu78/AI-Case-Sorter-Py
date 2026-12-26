@@ -715,10 +715,14 @@ class QtMainWindow(QMainWindow):
 
         header = QHBoxLayout()
         header.addWidget(self._muted_label("Slots", holder))
+        # The buttons get a row of their own: on the header they pushed the
+        # page's minimum width past the default window (Start went with it).
+        # Left-aligned, so a narrow window's scrollbar never hides them.
+        buttons = QHBoxLayout()
         # The inverse of clicking a card: every headstamp, its slot set on the row (#129).
         self.assign_by_headstamp_button = QPushButton("Assign by headstamp…", holder)
         self.assign_by_headstamp_button.clicked.connect(self.open_headstamp_assign)
-        header.addWidget(self.assign_by_headstamp_button)
+        buttons.addWidget(self.assign_by_headstamp_button)
         header.addStretch(1)
         header.addWidget(self._muted_label("Sorted this run", holder))
         self.master_count_label = QLabel("0", holder)
@@ -726,13 +730,15 @@ class QtMainWindow(QMainWindow):
         header.addWidget(self.master_count_label)
         reset = QPushButton("Reset counts", holder)
         reset.clicked.connect(self.reset_counts)
-        header.addWidget(reset)
+        buttons.addWidget(reset)
         self.clear_slots_button = QPushButton("Clear slots", holder)
         self.clear_slots_button.setToolTip(CLEAR_SLOTS_TOOLTIP)
         self.clear_slots_button.clicked.connect(self.clear_slots)
-        header.addWidget(self.clear_slots_button)
+        buttons.addWidget(self.clear_slots_button)
+        buttons.addStretch(1)
         self._add_template_group(holder, header)
         column.addLayout(header)
+        column.addLayout(buttons)
 
         self.slot_grid = SlotGrid(self.config, holder)
         self.slot_grid.slot_clicked.connect(lambda slot: self.open_slot_editor(slot))
